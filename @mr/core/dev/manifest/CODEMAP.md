@@ -116,6 +116,7 @@ export interface IManifestBuild {
     deps?:     string[];                   // workspaces requeridos en build
     database?: IManifestBuildDatabase;
     bundle?:   IManifestBuildBundle;
+    legacyDecorators?: boolean;            // rspack: decoradores legacy de TS (por defecto false)
 }
 
 export class ManifestBuild implements IManifestBuild {

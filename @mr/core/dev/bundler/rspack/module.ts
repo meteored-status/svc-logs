@@ -1,10 +1,10 @@
 /**
- * Editor: Pedro
- * Fecha: Fri, 25 Sep 2026 07:09:17 GMT
- * Hash: 996fa7725b22d9a3c5bca5fc850f042f
- * Versión: 2026.9.25+1-pedro
- * Anterior: 2026.5.22+1-josantoniojimnez
- * Proyecto: https://github.com/alpred/meteored-svc-panel-intranet.git
+ * Editor: Bixus
+ * Fecha: Fri, 27 Nov 2026 09:44:29 GMT
+ * Hash: 73a22d31917d81d712af56f20cc67bd4
+ * Versión: 2026.11.27+3-bixus
+ * Anterior: 2026.11.27+2-bixus
+ * Proyecto: https://github.com/alpred/meteored-web-sitemap.git
  */
 
 import {CssExtractRspackPlugin, type ModuleOptions} from "@rspack/core";
@@ -21,12 +21,15 @@ const require = createRequire(import.meta.url);
  * @property desarrollo  - `true` en entorno de desarrollo (activa salidas más legibles).
  * @property test        - `true` en entornos de desarrollo y test (activa source maps de CSS).
  * @property rules       - Ruta opcional a un fichero `rules.js` con reglas adicionales del workspace.
+ * @property legacyDecorators - Si `true`, swc compila los decoradores con la semántica legacy de TypeScript
+ *   (`experimentalDecorators`); si no, con la del estándar (`2023-11`). Viene de `mrpack.json → build.legacyDecorators`.
  */
 interface IModuleConfig {
     componentes: ManifestBuildComponentes;
     desarrollo: boolean;
     test: boolean;
     rules?: string;
+    legacyDecorators: boolean;
 }
 
 /**
@@ -44,7 +47,7 @@ interface IModuleConfig {
  * @param config - Configuración de loaders.
  * @returns Opciones de módulo con todas las reglas configuradas.
  */
-export function Module({componentes, desarrollo, test, rules}: IModuleConfig): ModuleOptions {
+export function Module({componentes, desarrollo, test, rules, legacyDecorators}: IModuleConfig): ModuleOptions {
     const ruleSet: NonNullable<ModuleOptions["rules"]> = [];
 
     if (componentes.pug) {
@@ -122,9 +125,13 @@ export function Module({componentes, desarrollo, test, rules}: IModuleConfig): M
                     syntax: "typescript",
                     decorators: true,
                 },
-                transform: {
+                transform: legacyDecorators ? {
+                    legacyDecorator: true,
                     decoratorMetadata: true,
-                    decoratorVersion: '2023-11',
+                    decoratorVersion: "2021-12",
+                } : {
+                    decoratorMetadata: true,
+                    decoratorVersion: "2023-11",
                 },
             },
         },

@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 23 Sep 2026 08:46:26 GMT
- * Hash: 5a2d9086374c05be1a728da0212d66b1
- * Versión: 2026.9.23+2-bixus
- * Anterior: 2026.9.7+1-bixus
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 670127d44fae6d7f0b79cdd09c0b60d5
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.9.23+2-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -12,6 +12,7 @@ import type JSZip from "jszip";
 import {md5} from "services-comun/modules/utiles/hash";
 import {isDir, isFile, mkdir, readDir, readFileString, unlink} from "@mr/core-cli/fs";
 
+import {hayBorradosBajo} from "./borrados";
 import {PaqueteFile, type IPaqueteFile, type IUpdateTracker, type PaqueteFileFiles} from "./file";
 
 /**
@@ -356,6 +357,43 @@ export class PaqueteDirectory extends PaqueteFile {
     }
 
     /**
+     * Ruta → hash de todos los ficheros del subárbol. Es lo que se compara con `borrados.json` (ver
+     * `borrados.ts`).
+     *
+     * @returns Mapa de rutas relativas al paquete a su hash de nodo.
+     */
+    public listarHashes(): Record<string, string> {
+        const salida: Record<string, string> = {};
+        for (const key of Object.keys(this.archivos)) {
+            salida[this.archivos[key].filename] = this.archivos[key].hash;
+        }
+        for (const key of Object.keys(this.directorios)) {
+            Object.assign(salida, this.directorios[key].listarHashes());
+        }
+        return salida;
+    }
+
+    /**
+     * Directorios binarios del subárbol: los que lista el `.mr-bin` de su padre, leído del disco.
+     *
+     * @param basedir - Raíz absoluta del monorepo.
+     * @returns Sus rutas, relativas al paquete.
+     */
+    public async listarBinarios(basedir: string): Promise<string[]> {
+        const salida: string[] = [];
+        if (this.archivos[".mr-bin"] !== undefined) {
+            const contenido = await this.archivos[".mr-bin"].getContents(basedir).catch(() => "");
+            for (const linea of contenido.split("\n").map(l => l.trim()).filter(l => l.length > 0)) {
+                salida.push(this.filename.length > 0 ? `${this.filename}/${linea}` : linea);
+            }
+        }
+        for (const key of Object.keys(this.directorios)) {
+            salida.push(...await this.directorios[key].listarBinarios(basedir));
+        }
+        return salida;
+    }
+
+    /**
      * Devuelve la lista de rutas de ficheros cuyos hashes han cambiado desde el último `update`.
      *
      * @returns Array de rutas relativas al paquete.
@@ -464,6 +502,18 @@ export class PaqueteDirectory extends PaqueteFile {
 
             const contenido = await archivo.getContents(basedir);
             bins.push(...contenido.split("\n").map(line => line.trim()).filter(line => line.length > 0));
+        } else if (nuevo.status !== undefined && this.archivos[".mr-bin"] !== undefined) {
+            // La versión nueva quita el `.mr-bin` de un directorio que sigue existiendo. El bucle de abajo lo
+            // salta, así que sin esto se quedaba en local sin entrada, seguía marcando hijos como binarios y
+            // el siguiente envío lo volvía a subir. Se trata como cualquier fichero que la versión nueva borra.
+            const archivo = this.archivos[".mr-bin"];
+            promesas.push(archivo.checkCambios(basedir, this, {
+                status: antiguo.status?.archivos[".mr-bin"],
+                files: antiguo.files,
+            }, {
+                status: undefined,
+                files: nuevo.files,
+            }, false, tracker));
         }
 
         for (const key of archivos) {
@@ -561,7 +611,15 @@ export class PaqueteDirectory extends PaqueteFile {
      */
     public override async checkCambios(basedir: string, padre: PaqueteDirectory, antiguo: PaqueteDirectoryFiles, nuevo: PaqueteDirectoryFiles, bin: boolean, tracker?: IUpdateTracker): Promise<boolean> {
         if (antiguo.status===undefined) {
-            if (nuevo.status===undefined || this.hash===nuevo.status.hash) {
+            if (nuevo.status===undefined) {
+                // Directorio local, que no es del paquete en ninguna de las dos versiones. Si debajo hay
+                // rutas que el paquete ya borró, son restos (ver `borrados.ts`) y hay que mirarlos.
+                if (!bin && tracker?.borrados!==undefined && hayBorradosBajo(tracker.borrados, this.filename)) {
+                    return this.limpiarHuerfanos(basedir, padre, antiguo, nuevo, tracker);
+                }
+                return false;
+            }
+            if (this.hash===nuevo.status.hash) {
                 return false;
             }
             return this.checkCambiosEjecutar(basedir, antiguo, nuevo, bin, tracker);
@@ -574,7 +632,7 @@ export class PaqueteDirectory extends PaqueteFile {
                 tracker?.entradas.push({archivo: `${this.filename}/`, estado: "ok"});
                 return true;
             }
-            return false;
+            return this.borrarConCambios(basedir, padre, antiguo, nuevo, bin, tracker);
         }
 
         if (this.hash===nuevo.status.hash) {
@@ -582,6 +640,99 @@ export class PaqueteDirectory extends PaqueteFile {
         }
 
         return this.checkCambiosEjecutar(basedir, antiguo, nuevo, bin, tracker);
+    }
+
+    /**
+     * La versión nueva borra este directorio, pero no está igual que en la anterior. Antes se conservaba
+     * entero —también los ficheros intactos— y sin aviso; como desde la versión nueva ya no es del
+     * paquete, ningún update posterior lo borraba y el siguiente envío lo volvía a subir.
+     *
+     * Ahora se baja a cada hijo como si la versión nueva no lo tuviera: los intactos se borran y solo se
+     * quedan los que tienen cambios locales o no eran del paquete, cada uno con una entrada
+     * `"conservado"`. Si no queda ninguno, se borra el directorio (con lo que hubiera ignorado dentro,
+     * como cuando se borra entero).
+     *
+     * @param basedir - Raíz absoluta del monorepo.
+     * @param padre   - Directorio padre.
+     * @param antiguo - Estado publicado anterior (tiene este directorio).
+     * @param nuevo   - Estado publicado nuevo (no lo tiene).
+     * @param bin     - Si `true`, directorio tratado como binario.
+     * @param tracker - Tracker mutable para registrar artefactos afectados.
+     * @returns `true` si se ha borrado algo.
+     */
+    private async borrarConCambios(basedir: string, padre: PaqueteDirectory, antiguo: PaqueteDirectoryFiles, nuevo: PaqueteDirectoryFiles, bin: boolean, tracker?: IUpdateTracker): Promise<boolean> {
+        const registrados = tracker?.entradas.length ?? 0;
+        const sinNuevo: PaqueteDirectoryFiles = {status: undefined, files: nuevo.files};
+        let cambio = false;
+        // `.mr-bin` va aparte: `_procesarExistentes()` solo lo trata si la versión nueva lo trae, y aquí no lo
+        // trae. Se lee antes de borrarlo, para tratar como binarios a los hijos que lista, como en el flujo normal.
+        const mrBin = this.archivos[".mr-bin"];
+        const binarios: string[] = [];
+        if (mrBin!==undefined) {
+            const contenido = await mrBin.getContents(basedir);
+            binarios.push(...contenido.split("\n").map(line => line.trim()).filter(line => line.length > 0));
+            cambio = await mrBin.checkCambios(basedir, this, {status: antiguo.status?.archivos[".mr-bin"], files: antiguo.files}, sinNuevo, false, tracker);
+        }
+        const cambiosBinarios = await Promise.all(binarios.map((key) => {
+            if (this.archivos[key]!==undefined) {
+                return this.archivos[key].checkCambios(basedir, this, {status: antiguo.status?.archivos[key], files: antiguo.files}, sinNuevo, true, tracker);
+            }
+            if (this.directorios[key]!==undefined) {
+                return this.directorios[key].checkCambios(basedir, this, {status: antiguo.status?.directorios[key], files: antiguo.files}, sinNuevo, true, tracker);
+            }
+            return Promise.resolve(false);
+        }));
+        cambio = cambiosBinarios.some(c => c) || cambio;
+        cambio = await this.checkCambiosEjecutar(basedir, antiguo, sinNuevo, bin, tracker) || cambio;
+
+        if (Object.keys(this.archivos).length===0 && Object.keys(this.directorios).length===0) {
+            await unlink(`${basedir}/${this.filename}`);
+            padre.deleteDirectory(this);
+            tracker?.entradas.push({archivo: `${this.filename}/`, estado: "ok"});
+            return true;
+        }
+
+        if (tracker!==undefined) {
+            // Los que tenían cambios ya tienen su entrada; los que no eran del paquete, no.
+            const anotados = new Set(tracker.entradas.slice(registrados).map(({archivo}) => archivo));
+            for (const ruta of this.listarRutas()) {
+                if (!anotados.has(ruta)) {
+                    tracker.entradas.push({archivo: ruta, estado: "conservado"});
+                }
+            }
+        }
+
+        return cambio;
+    }
+
+    /**
+     * Un directorio local que no es del paquete en ninguna versión pero tiene debajo rutas que el paquete
+     * ya borró: restos de un merge de git o de ficheros que git ignora (ver `borrados.ts`). Se baja a cada
+     * hijo, que decide por su cuenta (borrar si es lo que se publicó, avisar si no, dejar si nunca fue del
+     * paquete), y se borra el directorio si queda vacío en el árbol.
+     *
+     * @param basedir - Raíz absoluta del monorepo.
+     * @param padre   - Directorio padre.
+     * @param antiguo - Estado publicado anterior (no tiene este directorio).
+     * @param nuevo   - Estado publicado nuevo (tampoco).
+     * @param tracker - Tracker con la lista de borrados.
+     * @returns `true` si se ha borrado algo.
+     */
+    private async limpiarHuerfanos(basedir: string, padre: PaqueteDirectory, antiguo: PaqueteDirectoryFiles, nuevo: PaqueteDirectoryFiles, tracker: IUpdateTracker): Promise<boolean> {
+        const cambio = await this.checkCambiosEjecutar(basedir, antiguo, nuevo, false, tracker);
+        // El directorio no es del paquete: solo se quita si esta pasada ha borrado algo y en disco no queda
+        // nada (salvo un `.DS_Store`). Lo ignorado (`node_modules`, `tmp`, `.mr-ignore`…) no está en el árbol,
+        // y borrarlo en recursivo se llevaría cosas que nunca fueron del paquete.
+        if (cambio && Object.keys(this.archivos).length===0 && Object.keys(this.directorios).length===0) {
+            const dir = `${basedir}/${this.filename}`;
+            const resto = await readDir(dir).catch(() => [".no-se-puede-leer"]);
+            if (resto.every(nombre => nombre===".DS_Store")) {
+                await unlink(dir);
+                padre.deleteDirectory(this);
+                tracker.entradas.push({archivo: `${this.filename}/`, estado: "resto"});
+            }
+        }
+        return cambio;
     }
 
     /**

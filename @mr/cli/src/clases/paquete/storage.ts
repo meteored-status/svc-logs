@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 07 Sep 2026 13:12:27 GMT
- * Hash: 01d62296d8f7e1b8e4555bb45929761a
- * Versión: 2026.9.7+1-bixus
- * Anterior: 2026.7.14+1-josantoniojimnez
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 71e5357c86cc7a4a1df950b6da390aba
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.9.7+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -12,7 +12,19 @@ import {Storage} from "@google-cloud/storage";
 import {buffer2stream, pipeline} from "services-comun/modules/utiles/stream";
 
 import {Comando} from "../comando";
+import {type TBorrados, validarBorrados} from "./borrados";
 import {type PaqueteDirectoryRootFiles, PaqueteDirectoryRoot} from "./root";
+
+/**
+ * La lista de borrados tal como está en el bucket.
+ *
+ * @property borrados   - Lista.
+ * @property generacion - Generación de GCS del `borrados.json` leído (`0` si no existe).
+ */
+export interface IBorradosRemotos {
+    borrados: TBorrados;
+    generacion: number | string;
+}
 
 /**
  * Encapsula todas las operaciones de red con Google Cloud Storage para un paquete:
@@ -56,6 +68,17 @@ export class PaqueteStorage {
     }
 
     /**
+     * `true` si GCS ha rechazado una escritura porque no se cumplía su precondición (HTTP 412).
+     *
+     * @param err - Error lanzado por la librería de GCS.
+     */
+    private static esPrecondicionFallida(err: unknown): boolean {
+        const e = err as {code?: number; status?: number; message?: string} | null;
+        // El mensaje de GCS es «At least one of the pre-conditions you specified did not hold.»
+        return e?.code === 412 || e?.status === 412 || /pre-?condition/i.test(e?.message ?? "");
+    }
+
+    /**
      * Lanza `gcloud auth application-default login` una única vez aunque varias
      * operaciones GCS fallen simultáneamente por falta de credenciales.
      *
@@ -74,17 +97,20 @@ export class PaqueteStorage {
     private readonly storage: Storage;
     private _latestCache: Promise<string | undefined> | undefined;
     private _listaCache: Promise<string[]> | undefined;
+    private _borradosCache: Promise<IBorradosRemotos> | undefined;
 
     public constructor(private readonly bucket: string, private readonly repo: string, private readonly nombre: string, private readonly basedir: string) {
         this.storage = new Storage();
         this._latestCache = undefined;
         this._listaCache = undefined;
+        this._borradosCache = undefined;
     }
 
     /** Invalida los cachés de versión remota para forzar una nueva consulta a GCS. */
     public invalidarCache(): void {
         this._latestCache = undefined;
         this._listaCache = undefined;
+        this._borradosCache = undefined;
     }
 
     /** Devuelve (y cachea) la versión remota más reciente, o `undefined` si no existe.
@@ -143,6 +169,98 @@ export class PaqueteStorage {
             .split("\n")
             .map(l => l.trim())
             .filter(l => l.length > 0);
+    }
+
+    /**
+     * Rutas que el paquete ya ha borrado (`borrados.json`, junto a `stable.txt`; ver `borrados.ts`).
+     *
+     * @returns La lista, o `{}` si el paquete todavía no tiene.
+     */
+    public async getBorrados(): Promise<TBorrados> {
+        return (await this.getBorradosConGeneracion()).borrados;
+    }
+
+    /**
+     * La lista de borrados con la generación de GCS que se ha leído, que es la precondición con la que
+     * {@link subirBorrados} la reescribe: si entre medias la ha cambiado otro envío o una gestión, la
+     * escritura falla en vez de pisarla. Se guarda en caché; un fallo no.
+     *
+     * @returns La lista y su generación (`0` si el fichero no existe).
+     */
+    public getBorradosConGeneracion(): Promise<IBorradosRemotos> {
+        if (this._borradosCache === undefined) {
+            const nombre = `${this.repo}/borrados.json`;
+            const promesa = this.ejecutarConLoginRetry<IBorradosRemotos>(async () => {
+                // Metadatos y contenido van en dos peticiones: si otro la reescribe entre medias, la generación
+                // leída deja de existir y la descarga da «No such object». Eso no es «no hay lista» (lo que
+                // `ejecutarConLoginRetry` entendería): se vuelve a leer.
+                for (let intento = 0; ; intento++) {
+                    const [meta] = await this.storage.bucket(this.bucket).file(nombre).getMetadata();
+                    const generacion = meta.generation ?? 0;
+                    try {
+                        const [buffer] = await this.storage.bucket(this.bucket).file(nombre, {generation: generacion}).download();
+                        return {borrados: validarBorrados(JSON.parse(buffer.toString("utf-8"))), generacion};
+                    } catch (err) {
+                        if (!(err instanceof Error) || !err.message.includes("No such object")) {
+                            throw err;
+                        }
+                        if (intento >= 2) {
+                            throw new Error("borrados.json cambia mientras se lee: vuelve a intentarlo");
+                        }
+                    }
+                }
+            }, {borrados: {}, generacion: 0}, "Ha ocurrido un error descargando la lista de borrados");
+            this._borradosCache = promesa;
+            promesa.catch(() => {
+                if (this._borradosCache === promesa) {
+                    this._borradosCache = undefined;
+                }
+            });
+        }
+        return this._borradosCache;
+    }
+
+    /**
+     * Sube la lista de rutas borradas del paquete, solo si en el bucket sigue la generación de la que se
+     * partió. Se pasa explícita, la de la lectura que dio la lista (ver {@link getBorradosConGeneracion}):
+     * sacarla de la caché dejaría la precondición sin efecto si algo la invalida entre medias.
+     *
+     * @param borrados   - Lista completa.
+     * @param generacion - Generación de la lectura de la que sale (`0` si no existía).
+     * @throws Error si otro envío o una gestión la ha cambiado desde que se leyó.
+     */
+    public async subirBorrados(borrados: TBorrados, generacion: number | string): Promise<void> {
+        const file = this.storage
+            .bucket(this.bucket)
+            .file(`${this.repo}/borrados.json`);
+        const stream = file.createWriteStream({contentType: "application/json", resumable: false, preconditionOpts: {ifGenerationMatch: generacion}});
+        try {
+            await pipeline(buffer2stream(Buffer.from(`${JSON.stringify(borrados, null, 2)}\n`)), stream);
+        } catch (err) {
+            if (PaqueteStorage.esPrecondicionFallida(err)) {
+                throw new Error("borrados.json ha cambiado en el bucket desde que se leyó (otro envío o una gestión de borrados): vuelve a intentarlo");
+            }
+            throw err;
+        } finally {
+            // La generación ha cambiado (o no se sabe): la siguiente lectura va al bucket.
+            this._borradosCache = undefined;
+        }
+    }
+
+    /**
+     * Versiones publicadas del paquete, según los ZIP del bucket (no `stable.txt`, que solo guarda la última).
+     *
+     * @returns Las versiones, sin orden.
+     */
+    public async listarVersiones(): Promise<string[]> {
+        return this.ejecutarConLoginRetry(async () => {
+            const prefijo = `${this.repo}/stable-`;
+            const [ficheros] = await this.storage.bucket(this.bucket).getFiles({prefix: prefijo});
+            return ficheros
+                .map(f => f.name)
+                .filter(n => n.endsWith(".zip") && !n.slice(prefijo.length).includes("/"))
+                .map(n => n.slice(prefijo.length, -".zip".length));
+        }, [], "Ha ocurrido un error listando las versiones del paquete");
     }
 
     /**

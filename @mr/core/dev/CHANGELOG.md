@@ -2,6 +2,37 @@
 
 ---
 
+## 2026.11.27 09:49 — [Jose]
+
+### Added
+
+- **`build.legacyDecorators` en `mrpack.json`** (`IManifestBuild`, `ManifestBuild`): con `true`, el `swc-loader` del bundler
+  rspack compila los decoradores con la semántica legacy de TypeScript (`legacyDecorator: true`, `decoratorVersion: "2021-12"`)
+  para los workspaces que dependen de ella. Por defecto `false`: decoradores del estándar (`2023-11`), como hasta ahora. Se
+  aplica al bundle principal y a los `bundle.web[]`. Solo afecta a `bundler: "rspack"`; esbuild sigue el
+  `experimentalDecorators` del tsconfig. `toJSON()` lo omite cuando es `false`. `Module()` y la configuración de rspack
+  reciben `legacyDecorators`.
+
+### Fixed
+
+- **`bundler/rspack/module.ts`: se restaura `decoratorVersion: '2023-11'` en el `swc-loader`.** El envío 2026.11.27+2
+  (desde svc-ads) lo había quitado sin entrada en el CHANGELOG, junto con un reformateo de Prettier del fichero entero.
+  Sin él, swc compila los decoradores con su versión por defecto (la antigua, la de `experimentalDecorators`) en todos
+  los bundles rspack. Se recupera también el formato anterior (llaves sin espacios, firma de `Module()` en una línea).
+
+## 2026.11.24 09:29 — [Jose]
+
+### Fixed
+
+- **WS001 (`sync-mr-devdeps`) metía `"@mr/core": "workspace:*"` en `@mr/cli`** al actualizar o resetear el framework, y
+  `yarn install` fallaba hasta borrarla a mano. Daba por import cualquier línea que empezase por `export`, y de
+  `export const RUTA_EMISOR_INSTRUMENTATION = "@mr/core/workload/heartbeat/next/index.ts"` sacaba el paquete `@mr/core`, que no
+  existe. Ahora solo cuenta la cadena que va tras `from`, `import`, `import(` o `require(` en el código —no la escrita dentro de una
+  plantilla, como el `instrumentation.ts` o el `eslint.config.mjs` que genera `mrpack init`, ni la de un comentario— y solo declara
+  paquetes que existen como workspace del monorepo. Pasada por svc-status: no añade nada. Pruebas en `spec/sync-mr-devdeps.spec.ts`.
+
+---
+
 ## 2026.11.16 09:31 — [Jose]
 
 ### Changed

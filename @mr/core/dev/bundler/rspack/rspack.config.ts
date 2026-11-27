@@ -1,10 +1,10 @@
 /**
  * Editor: Bixus
- * Fecha: Tue, 06 Oct 2026 09:03:25 GMT
- * Hash: 2fb3fb8d31bfe5f76893aa927956b03b
- * Versión: 2026.10.6+1-bixus
- * Anterior: 2026.9.23+2-bixus
- * Proyecto: https://github.com/alpred/tiempo-web-javascript.git
+ * Fecha: Fri, 27 Nov 2026 09:44:29 GMT
+ * Hash: 4db70f4c50e27905635664665f802c07
+ * Versión: 2026.11.27+3-bixus
+ * Anterior: 2026.10.6+1-bixus
+ * Proyecto: https://github.com/alpred/meteored-web-sitemap.git
  */
 
 import {existsSync, type PathLike, type PathOrFileDescriptor, readFileSync, statSync} from "node:fs";
@@ -101,6 +101,7 @@ export default (env: IEnv) => {
             runtime: manifest.deploy.runtime,
             database,
             rules,
+            legacyDecorators: manifest.build.legacyDecorators,
         }),
     ];
 
@@ -115,6 +116,7 @@ export default (env: IEnv) => {
             framework: manifest.build.framework,
             runtime: Runtime.browser,
             rules,
+            legacyDecorators: manifest.build.legacyDecorators,
         })),
     ];
 };

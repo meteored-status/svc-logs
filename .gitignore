@@ -5,6 +5,8 @@
 .dev.vars
 .idea/copilot/
 .idea/dataSources.xml
+.idea/dataSources.local.xml
+.idea/dataSources/data_sources_history.xml
 .idea/jetClient/state-backup-*.xml
 .idea/watcherTasks.xml
 .idea/php.xml

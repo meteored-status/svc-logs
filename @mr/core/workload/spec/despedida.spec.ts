@@ -1,15 +1,16 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 18 Nov 2026 15:20:23 GMT
- * Hash: 6836b0aad5be74f5c58d7e91211c23db
- * Versión: 2026.11.18+1-bixus
+ * Fecha: Fri, 27 Nov 2026 06:53:27 GMT
+ * Hash: c4fc1e948ae789ed3d43861821b12677
+ * Versión: 2026.11.27+1-bixus
+ * Anterior: 2026.11.18+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
 import {describe, it} from "node:test";
 import assert from "node:assert/strict";
 
-import {type IConfigGetPool, type IPoolHeartbeat, type IRelojDespedida, type TRespuestaPool, despedirConfirmado} from "../heartbeat/despedida";
+import {type IConfigGetPool, type IPoolHeartbeat, type IRelojDespedida, type TRespuestaPool, INTENTO_DESPEDIDA_FINITA_MS, despedirConfirmado, intentoDespedidaFinitaMs} from "../heartbeat/despedida";
 import {type IHeartbeat, METODO_HEARTBEAT, METODO_HEARTBEAT_CONFIRMADO} from "../heartbeat/interface";
 
 /**
@@ -159,7 +160,7 @@ function montar(principal: PoolFalso, ...nuevos: PoolFalso[]) {
         return siguiente;
     };
 
-    return {reloj, abiertos, despedir: async (extra: {presupuestoMs?: number} = {}) => despedirConfirmado({pool: principal, abrirNuevo, mensaje: MENSAJE, reloj, ...extra})};
+    return {reloj, abiertos, despedir: async (extra: {presupuestoMs?: number; intentoMs?: number} = {}) => despedirConfirmado({pool: principal, abrirNuevo, mensaje: MENSAJE, reloj, ...extra})};
 }
 
 describe("despedirConfirmado()", () => {
@@ -360,5 +361,27 @@ describe("despedirConfirmado()", () => {
         assert.equal(enviados.length, 2);
         assert.ok(enviados.every((m) => m === MENSAJE));
         assert.equal((enviados[0] as IHeartbeat).seq, 7);
+    });
+
+    it("intentoDespedidaFinitaMs(): 1500 con el presupuesto entero, y se acorta para dejar ~1,4 s al reintento", () => {
+        assert.equal(INTENTO_DESPEDIDA_FINITA_MS, 1500);
+        assert.equal(intentoDespedidaFinitaMs(3000), 1500);
+        assert.equal(intentoDespedidaFinitaMs(2900), 1400);
+        assert.equal(intentoDespedidaFinitaMs(2500), 1000);
+        assert.equal(intentoDespedidaFinitaMs(1800), 300);
+        assert.equal(intentoDespedidaFinitaMs(900), 300, "el presupuesto mínimo se reparte como siempre: 300 y el resto al reintento");
+    });
+
+    it("un pool lento (600 ms) no se confirma con 900/300 pero sí con el reparto de una carga finita", async () => {
+        const lento: TGuion = {demoraMs: 600, respuesta: CONFIRMADO};
+        const antes = montar(new PoolFalso(lento), new PoolFalso(lento));
+        const informeAntes = await antes.despedir();
+        assert.equal(informeAntes.resultado, "sin-confirmar");
+
+        const ahora = montar(new PoolFalso(lento), new PoolFalso(lento));
+        const informeAhora = await ahora.despedir({presupuestoMs: 2900, intentoMs: intentoDespedidaFinitaMs(2900)});
+        assert.equal(informeAhora.resultado, "confirmado");
+        assert.equal(informeAhora.intentos, 1);
+        assert.deepEqual(ahora.reloj.pedidos, [1400]);
     });
 });

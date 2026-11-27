@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 09 Nov 2026 07:46:18 GMT
- * Hash: bf70685fda5973acf26ee32cd7835e46
- * Versión: 2026.11.9+2-bixus
- * Anterior: 2026.9.23+2-bixus
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: b0fda3c59efdabe64bc7c1c2ef5bf9d0
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.11.9+2-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -15,6 +15,7 @@ import {md5} from "services-comun/modules/utiles/hash";
 import {isFile, mkdir, readFile, readFileString, safeWrite, unlink} from "@mr/core-cli/fs";
 
 import {conAutoria, stripAutoria, versionAutoria} from "./autoria";
+import {EHuerfano, huerfano, type TBorrados} from "./borrados";
 import {PaqueteDirectory} from "./directory";
 import merge3, {type IConflictoBloque} from "../../utiles/merge";
 
@@ -58,13 +59,24 @@ export interface PaqueteFileFiles {
 /**
  * Una entrada por cada fichero afectado por una actualización.
  *
+ * - `"ok"`         — aplicado sin problemas (borrado, sobrescrito o mezclado).
+ * - `"error"`      — el merge 3-way produjo conflicto.
+ * - `"resto"`      — no era del paquete en ninguna de las dos versiones, pero su ruta está en `borrados.json`
+ *   con el mismo contenido: era un resto (de un merge de git, o ignorado por git) y se ha borrado. Se
+ *   distingue de `"ok"` para que se vea: si alguien lo había recuperado a propósito, vuelve con git y
+ *   `--resucitar`.
+ * - `"conservado"` — la versión nueva lo borra, pero sigue en local porque no es igual que en la
+ *   versión anterior (cambios locales, o un fichero que no es del paquete dentro de un directorio que
+ *   se borra). Desde la versión nueva ya no consta como del paquete, así que ningún update posterior
+ *   lo borra y el siguiente envío lo subiría como nuevo: hay que borrarlo a mano o resetear.
+ *
  * @property archivo    - Ruta relativa del fichero.
- * @property estado     - `"error"` cuando el merge 3-way produjo conflicto, `"ok"` en cualquier otro caso.
+ * @property estado     - Resultado para ese fichero (ver arriba).
  * @property conflictos - Detalle de las secciones en conflicto (solo presente cuando `estado === "error"`).
  */
 export interface IEntradaActualizacion {
     archivo: string;
-    estado: "ok" | "error";
+    estado: "ok" | "error" | "conservado" | "resto";
     conflictos?: IConflictoBloque[];
 }
 
@@ -73,10 +85,13 @@ export interface IEntradaActualizacion {
  *
  * @property hayConflictos - Se pone a `true` en cuanto algún fichero produce conflicto en el merge 3-way.
  * @property entradas      - Una entrada por cada fichero afectado por la actualización (borrado, sobreescrito o mezclado).
+ * @property borrados      - Rutas que el paquete ya ha borrado (`borrados.json`), para limpiar los restos que no son
+ *                           del paquete en ninguna de las dos versiones. Sin ella, esos ficheros no se tocan.
  */
 export interface IUpdateTracker {
     hayConflictos: boolean;
     entradas: IEntradaActualizacion[];
+    borrados?: TBorrados;
 }
 
 /**
@@ -273,7 +288,23 @@ export class PaqueteFile {
                 tracker?.entradas.push({archivo: this.filename, estado: "ok"});
                 return true;
             }
-            if (nuevo.status===undefined || this.hash==nuevo.status.hash) {
+            if (nuevo.status===undefined) {
+                // Fichero local, que no es del paquete en ninguna de las dos versiones. Si su ruta es una que
+                // el paquete ya borró, es un resto (ver `borrados.ts`): con el mismo contenido que se publicó
+                // se borra; con otro, se avisa.
+                const accion = tracker?.borrados!==undefined ? huerfano(tracker.borrados, this.filename, this.hash) : undefined;
+                if (accion===EHuerfano.Borrar) {
+                    await unlink(`${basedir}/${this.filename}`);
+                    padre.deleteFile(this);
+                    tracker?.entradas.push({archivo: this.filename, estado: "resto"});
+                    return true;
+                }
+                if (accion===EHuerfano.Avisar) {
+                    tracker?.entradas.push({archivo: this.filename, estado: "conservado"});
+                }
+                return false;
+            }
+            if (this.hash==nuevo.status.hash) {
                 return false;
             }
 
@@ -286,16 +317,19 @@ export class PaqueteFile {
         }
 
         if (nuevo.status===undefined) {
-            if (this.hash===antiguo.status.hash) {
-                // archivo antiguo y sin cambios que se debe borrar => borrar
+            if (this.hash===antiguo.status.hash || bin) {
+                // archivo antiguo y sin cambios que se debe borrar => borrar. En un directorio binario, aunque
+                // tenga cambios: es salida de compilación (p. ej. `bin/min` recompilado en local), no algo que
+                // conservar, y el update de los binarios nunca mezcla
                 await unlink(`${basedir}/${this.filename}`);
                 padre.deleteFile(this);
                 tracker?.entradas.push({archivo: this.filename, estado: "ok"});
                 return true;
             }
 
-            // archivo antiguo y con cambios que se debe borrar => mantener por ahora
-            tracker?.entradas.push({archivo: this.filename, estado: "ok"});
+            // archivo antiguo y con cambios que se debe borrar => se mantiene, pero avisando: a partir de aquí
+            // ya no es del paquete y el siguiente envío lo volvería a subir
+            tracker?.entradas.push({archivo: this.filename, estado: "conservado"});
             return false;
         }
 

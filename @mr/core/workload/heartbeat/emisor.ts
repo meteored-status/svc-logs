@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Fri, 20 Nov 2026 08:56:10 GMT
- * Hash: d67e42f5abe4a3649a900ae832016736
- * Versión: 2026.11.20+1-bixus
- * Anterior: 2026.11.18+1-bixus
+ * Fecha: Fri, 27 Nov 2026 06:53:27 GMT
+ * Hash: b92a81ed34790d4ca20013bbc31ebf5c
+ * Versión: 2026.11.27+1-bixus
+ * Anterior: 2026.11.26+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -11,7 +11,7 @@ import {Deferred} from "services-comun/modules/utiles/promise";
 import {info, warning} from "services-comun/modules/utiles/log";
 
 import type {ILecturaEstado} from "./estado";
-import {type IPoolHeartbeat, type IRelojDespedida, PRESUPUESTO_DESPEDIDA_FINITA_MS, PRESUPUESTO_DESPEDIDA_MS, despedirConfirmado} from "./despedida";
+import {type IPoolHeartbeat, type IRelojDespedida, PRESUPUESTO_DESPEDIDA_FINITA_MS, PRESUPUESTO_DESPEDIDA_MS, despedirConfirmado, intentoDespedidaFinitaMs} from "./despedida";
 import {type IContextoHeartbeat, construirHeartbeat} from "./payload";
 import type {IHeartbeat, IHeartbeatMetricas, TEstadoPod, TResultadoEjecucion} from "./interface";
 import {METODO_HEARTBEAT} from "./interface";
@@ -138,7 +138,8 @@ export class Heartbeat implements IInstanciaHeartbeat {
     private readonly reloj: IRelojDespedida;
     private readonly avisoCadaMs: number;
     private readonly vuelo: UnSoloVuelo;
-    private readonly interrupcion: Deferred<null>;
+    private readonly cortes: Set<() => void>;
+    private interrumpido: boolean;
     private readonly primerEnvio: Deferred<void>;
     private timer: NodeJS.Timeout|null;
     private despedida: Promise<void>|null;
@@ -172,7 +173,8 @@ export class Heartbeat implements IInstanciaHeartbeat {
         this.reloj = reloj;
         this.avisoCadaMs = avisoCadaMs;
         this.vuelo = new UnSoloVuelo(() => this.ciclo());
-        this.interrupcion = new Deferred<null>();
+        this.cortes = new Set();
+        this.interrumpido = false;
         this.primerEnvio = new Deferred<void>();
         this.timer = null;
         this.despedida = null;
@@ -266,7 +268,8 @@ export class Heartbeat implements IInstanciaHeartbeat {
      * `cortada`, también si la ejecución falló después de recibir el aviso). La causa se fuerza en **toda** carga finita con señal, también
      * si se despide sin `ejecucion` (desde `antesDeSalir`): sin ella, el receptor la guardaría como `sin-despedida`. Una carga finita
      * que se despide por su cuenta, sin señal de por medio, espera al contexto hasta {@link PRESUPUESTO_DESPEDIDA_FINITA_MS} en
-     * vez de abandonar si aún no está resuelto; tras una señal (`alIniciarCierre`) se comporta como un servicio.
+     * vez de abandonar si aún no está resuelto, y el envío se lleva lo que sobre de esos 3 s (nunca menos de {@link PRESUPUESTO_DESPEDIDA_MS}) con un intento 1 de
+     * hasta `INTENTO_DESPEDIDA_FINITA_MS` (ver `intentoDespedidaFinitaMs`); tras una señal (`alIniciarCierre`) se comporta como un servicio (900/300 ms).
      *
      * @param ejecucion - Cómo acabó la ejecución, solo en una carga finita.
      */
@@ -283,14 +286,16 @@ export class Heartbeat implements IInstanciaHeartbeat {
             this.timer = null;
         }
         // Si hay una evaluación esperando a `ready()`, no se espera a que acabe: el presupuesto es de 1 s.
-        this.interrupcion.resolve(null);
+        this.interrumpir();
         await this.esperarVuelo();
 
         // Una carga finita que acaba por su cuenta espera al contexto: una ejecución corta puede acabar antes que los metadatos de GKE, y
         // sin contexto no hay `parado`. Se reserva el presupuesto del envío: el total no pasa de `presupuestoDespedidaFinitaMs`.
         const esperaContexto = this.finita && !this.senal;
         // Sin contexto no se ha enviado nada y no hay nada que despedir. Si ya está resuelto aunque ningún ciclo lo haya leído, se usa.
-        const contexto = this.contextoResuelto ?? (esperaContexto ? await this.esperarContexto(inicio) : await Promise.race([this.contexto, this.interrupcion.promise]));
+        // `Promise.race([contexto, Promise.resolve(null)])` da el contexto si ya está resuelto y `null` si no: la carrera prefiere al primero que
+        // esté asentado, y `contexto` va primero. Es lo que decide si hay algo que despedir (ver el comentario de arriba): no reordenar.
+        const contexto = this.contextoResuelto ?? (esperaContexto ? await this.esperarContexto(inicio) : await Promise.race([this.contexto, Promise.resolve(null)]));
         if (contexto === null) {
             try {
                 await this.pool.vaciar({timeoutMs: this.despedidaMs});
@@ -324,12 +329,18 @@ export class Heartbeat implements IInstanciaHeartbeat {
         }
         const mensaje = construirHeartbeat(contextoFinal, {seq: this.seq, ts: ahora, estado: "parado", anterior: this.anterior, desde: this.desde, tseq: this.tseq, causaDrenado: cortada ? "senal" : lectura.causaDrenado, procesos: lectura.procesos, metricas: this.metricas()});
 
+        // Una carga finita sin señal gasta en el envío todo lo que queda de `presupuestoDespedidaFinitaMs` (nunca menos que
+        // `presupuestoDespedidaMs`, que es lo que `esperarContexto()` le reserva) y un intento 1 largo (ver `intentoDespedidaFinitaMs`).
+        // Un servicio, o una carga finita con señal, conserva su presupuesto de siempre y el intento de 300 ms.
+        const transcurrido = this.reloj.ahora() - inicio;
+        const presupuestoEnvio = esperaContexto ? Math.max(this.presupuestoDespedidaMs, this.presupuestoDespedidaFinitaMs - transcurrido) : Math.max(0, this.presupuestoDespedidaMs - transcurrido);
         const informe = await despedirConfirmado({
             pool: this.pool,
             abrirNuevo: this.abrirNuevo,
             mensaje,
             reloj: this.reloj,
-            presupuestoMs: esperaContexto ? this.presupuestoDespedidaMs : Math.max(0, this.presupuestoDespedidaMs - (this.reloj.ahora() - inicio)),
+            presupuestoMs: presupuestoEnvio,
+            intentoMs: esperaContexto ? intentoDespedidaFinitaMs(presupuestoEnvio) : undefined,
             vaciarMs: this.despedidaMs,
         });
         if (informe.resultado === "sin-confirmar") {
@@ -340,7 +351,9 @@ export class Heartbeat implements IInstanciaHeartbeat {
     }
 
     /**
-     * Espera al contexto lo que quede del presupuesto de una carga finita menos el del envío.
+     * Espera al contexto lo que quede del presupuesto de una carga finita menos el del envío. Se reserva solo
+     * `presupuestoDespedidaMs` (el mínimo para un intento y un reintento): reservar más acortaría la espera a los metadatos de GKE y
+     * convertiría un contexto tardío en un `parado` que no sale; con la reserva mínima, lo que sobra tras un contexto temprano va al envío.
      *
      * @param inicio - Hora (del reloj de la despedida) en que empezó la despedida.
      * @returns El contexto, o `null` si no ha resuelto a tiempo.
@@ -372,12 +385,55 @@ export class Heartbeat implements IInstanciaHeartbeat {
         if (this.despedida !== null) {
             return this.ultimaLectura;
         }
-        const lectura = await Promise.race([Promise.resolve(this.fuente()), this.interrupcion.promise]);
+        const lectura = await this.carrera(Promise.resolve(this.fuente()));
         if (lectura !== null) {
             this.ultimaLectura = lectura;
         }
 
         return this.ultimaLectura;
+    }
+
+    /**
+     * Espera a `promesa` o a la interrupción (la despedida), lo que ocurra antes: `null` si gana la interrupción. Sustituye a
+     * `Promise.race([promesa, promesaDeInterrupción])` en lo que se repite cada ciclo: esa carrera registra una reacción en
+     * `promesaDeInterrupción`, que no se resuelve hasta la despedida, y V8 la conserva (con lo que retiene) hasta entonces, unos 44 MB al
+     * día por proceso a un ciclo por segundo. Aquí el corte se retira del conjunto en cuanto `promesa` se asienta. Si `promesa` rechaza,
+     * el rechazo se propaga.
+     *
+     * @param promesa - Lo que se espera.
+     * @returns El valor de `promesa`, o `null` si la interrupción llegó antes (o ya había llegado).
+     */
+    private carrera<T>(promesa: Promise<T>): Promise<T|null> {
+        if (this.interrumpido) {
+            // Sin esto, un rechazo posterior de `promesa` sería una promesa rechazada sin manejar.
+            promesa.catch(() => undefined);
+
+            return Promise.resolve(null);
+        }
+        const deferred = new Deferred<T|null>();
+        const corte = (): void => { deferred.resolve(null); };
+        this.cortes.add(corte);
+        promesa.then((valor) => {
+            this.cortes.delete(corte);
+            deferred.resolve(valor);
+        }, (error: unknown) => {
+            this.cortes.delete(corte);
+            deferred.reject(error);
+        });
+
+        return deferred.promise;
+    }
+
+    /**
+     * Interrumpe todas las esperas de {@link carrera} en curso (las resuelve a `null`) y hace que las siguientes devuelvan `null` en el acto.
+     */
+    private interrumpir(): void {
+        this.interrumpido = true;
+        const cortes = [...this.cortes];
+        this.cortes.clear();
+        for (const corte of cortes) {
+            corte();
+        }
     }
 
     private async ciclo(): Promise<void> {
@@ -386,7 +442,7 @@ export class Heartbeat implements IInstanciaHeartbeat {
         }
         // El contexto puede tardar (en producción espera a los metadatos de GKE, con reintentos): la despedida no lo
         // espera, porque sin contexto no se ha enviado nada y no hay nada que despedir.
-        const contexto = await Promise.race([this.contexto, this.interrupcion.promise]);
+        const contexto = this.contextoResuelto ?? await this.carrera(this.contexto);
         if (contexto === null) {
             return;
         }

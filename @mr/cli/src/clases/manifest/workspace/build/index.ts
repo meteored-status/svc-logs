@@ -1,10 +1,10 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 23 Sep 2026 08:46:26 GMT
- * Hash: c6336885aa07cfaa44ef225f0f5e753b
- * Versión: 2026.9.23+2-bixus
- * Anterior: 2026.9.7+1-bixus
- * Proyecto: https://github.com/meteored-status/svc-status.git
+ * Fecha: Fri, 27 Nov 2026 09:44:30 GMT
+ * Hash: 00276876a575914fa466634ea2f11729
+ * Versión: 2026.11.27+3-bixus
+ * Anterior: 2026.9.23+2-bixus
+ * Proyecto: https://github.com/alpred/meteored-web-sitemap.git
  */
 
 import {BuildBundler, BuildFW, type IManifestBuild} from "@mr/core-dev/manifest/build";
@@ -156,6 +156,10 @@ class ManifestWorkspaceBuildLoader {
         }
         if (build.bundle) {
             data.bundle = ManifestWorkspaceBuildBundleLoader.check(build.bundle);
+        }
+        // Solo se escribe si es `true`: el valor por defecto no aparece en el mrpack.json.
+        if ("legacyDecorators" in build && build.legacyDecorators === true) {
+            data.legacyDecorators = true;
         }
 
         return data;

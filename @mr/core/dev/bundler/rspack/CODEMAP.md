@@ -92,7 +92,7 @@ ignored: .yarn, @mr/cli, assets, files, mapping, output (en todos los niveles)
 | `mode` | `"development"` / `"production"` |
 | `optimization` | `Optimization(runtime, desarrollo)` si `optimizar`, else `{}` |
 | `devtool` | `Devtool(runtime, source_map, entorno)` |
-| `module` | `Module({ componentes, desarrollo, test, rules })` |
+| `module` | `Module({ componentes, desarrollo, test, rules, legacyDecorators })` |
 | `plugins` | `plugins(runtime, framework, { basedir, entorno, desarrollo, database, prefix, css })` |
 | `externals` | `Externals(runtime, dependencies)` |
 | `target` | `Target(runtime)` |
@@ -212,6 +212,7 @@ interface IModuleConfig {
     desarrollo:  boolean;
     test:        boolean;
     rules?:      string;    // ruta a rules.js del workspace
+    legacyDecorators: boolean; // mrpack.json → build.legacyDecorators
 }
 
 export function Module(config: IModuleConfig): ModuleOptions
@@ -225,7 +226,7 @@ export function Module(config: IModuleConfig): ModuleOptions
 | CSS activo: imágenes/fuentes | `asset/inline` (critical) o `asset/resource` | test: `png|jpg|gif|svg|eot|ttf|woff` |
 | CSS activo: `.css` | `css-loader` + `style-loader` (inyectado) o `CssExtractRspackPlugin.loader` | `sourceMap: test` |
 | CSS activo: `.scss/.sass` | `sass-loader` (dart-sass, modern-compiler) + `css-loader` + output loader | `outputStyle: compressed` en prod/critical; `to-string-loader` si CSS=STRING |
-| Siempre: `.ts/.tsx/.mts/.cts` | `builtin:swc-loader` (integrado en rspack) | decorators + decoratorMetadata |
+| Siempre: `.ts/.tsx/.mts/.cts` | `builtin:swc-loader` (integrado en rspack) | decorators + decoratorMetadata; `decoratorVersion: "2023-11"`, o legacy (`legacyDecorator`, `"2021-12"`) si `build.legacyDecorators` |
 | `rules !== undefined` | reglas del workspace vía `require(rules)` | — |
 
 ---

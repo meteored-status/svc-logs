@@ -1,10 +1,10 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 16 Nov 2026 08:32:54 GMT
- * Hash: 422cfdc8f3786e9050eca9a7295d4159
- * Versión: 2026.11.16+2-bixus
- * Anterior: 2026.9.7+1-bixus
- * Proyecto: https://github.com/alpred/meteored-svc-proxy.git
+ * Fecha: Fri, 27 Nov 2026 09:58:03 GMT
+ * Hash: 17950f321bcc263ee1ba9400f796c2cb
+ * Versión: 2026.11.27+4-bixus
+ * Anterior: 2026.11.23+1-bixus
+ * Proyecto: https://github.com/alpred/meteored-web-widget.git
  */
 
 export default `
@@ -15,6 +15,8 @@ export default `
 .dev.vars
 .idea/copilot/
 .idea/dataSources.xml
+.idea/dataSources.local.xml
+.idea/dataSources/data_sources_history.xml
 .idea/jetClient/state-backup-*.xml
 .idea/watcherTasks.xml
 .idea/php.xml

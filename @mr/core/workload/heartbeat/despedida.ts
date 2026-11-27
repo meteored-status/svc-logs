@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Fri, 20 Nov 2026 08:56:10 GMT
- * Hash: a9f2036bafa860758b5e2939bbb512a9
- * Versión: 2026.11.20+1-bixus
- * Anterior: 2026.11.18+1-bixus
+ * Fecha: Fri, 27 Nov 2026 06:53:27 GMT
+ * Hash: 3f269a95ec2599036c78bab49d0b1c5c
+ * Versión: 2026.11.27+1-bixus
+ * Anterior: 2026.11.20+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -141,6 +141,22 @@ export const PRESUPUESTO_DESPEDIDA_FINITA_MS = 3000;
 export const INTENTO_DESPEDIDA_MS = 300;
 
 /**
+ * Tope del intento 1 en la despedida de una carga finita que acaba por sí sola (sin señal). Aquí no hay 1 s de `antesDeSalir` que
+ * respetar. En los CronJobs cortos de regiones lejanas (Oregón, Brasil) contra el receptor de Madrid tras Cloudflare, el intento 1 abre su
+ * propia conexión (`WSPool.getConnection()` no espera ni aprovecha el handshake de reposición que el pool tenga en vuelo: abre otro en
+ * paralelo); ese handshake (~200-280 ms) más la ida y vuelta a Madrid no cabían en 300 ms, así que la petición ya había salido por una
+ * conexión abierta y se abandonaba justo antes de la respuesta, y el reintento pagaba otro handshake completo. Esas 512 despedidas sin
+ * confirmar en 8 días (medido) son lo que corrige este tope. Ver {@link intentoDespedidaFinitaMs}.
+ */
+export const INTENTO_DESPEDIDA_FINITA_MS = 1500;
+
+/**
+ * Lo que se deja al reintento por conexión nueva (incluido {@link MARGEN_RESERVA_MS}) al repartir el presupuesto de la despedida de una
+ * carga finita entre el intento 1 y el reintento: ~1,4 s de handshake y respuesta desde una región lejana.
+ */
+export const REINTENTO_DESPEDIDA_FINITA_MS = 1500;
+
+/**
  * Lo que se reserva del presupuesto, en el reintento, para el `head()` + `vaciar()` de reserva por si el receptor contesta
  * `ok: false` (receptor anterior). 100 ms: el `head()` va por una conexión ya abierta (la acaba de abrir el `get()`) y `vaciar()`
  * solo espera a que salga lo enviado; menos dejaría la reserva sin margen real y más le quitaría al handshake de una conexión nueva
@@ -150,6 +166,37 @@ export const MARGEN_RESERVA_MS = 100;
 
 /** Por debajo de este margen no se empieza el reintento: no daría tiempo ni a abrir la conexión. */
 const MARGEN_MIN_INTENTO_MS = 30;
+
+/**
+ * Tope del intento 1 en la despedida de una carga finita sin señal: {@link INTENTO_DESPEDIDA_FINITA_MS}, pero sin quitarle al reintento
+ * los {@link REINTENTO_DESPEDIDA_FINITA_MS} que necesita, y nunca menos que {@link INTENTO_DESPEDIDA_MS}. Con el presupuesto entero
+ * (3 s) es 1500 ms; si el contexto tardó y quedan menos de ~3 s, el intento 1 se acorta (hasta 300 ms con 1,8 s o menos) y el
+ * resto es para el reintento: sin esto, con el presupuesto mínimo de 900 ms el intento 1 se lo comería todo y no habría reintento.
+ *
+ * @param presupuestoMs - Presupuesto del envío (lo que queda de la despedida cuando ya hay contexto).
+ */
+export function intentoDespedidaFinitaMs(presupuestoMs: number): number {
+    return Math.max(INTENTO_DESPEDIDA_MS, Math.min(INTENTO_DESPEDIDA_FINITA_MS, presupuestoMs - REINTENTO_DESPEDIDA_FINITA_MS));
+}
+
+/**
+ * Tiempo máximo de cada petición `get()` del pool del heartbeat, contado desde que el pool tiene conexión hasta la respuesta. Solo la
+ * despedida usa `get()`, con su propio tope por intento, y este valor **no puede cortarla antes**: el reintento de una carga finita sin
+ * señal puede llegar a `restante() − 100` ≈ 2900 ms si el intento 1 falla rápido (error de conexión, `reintentar`, circuito abierto), así
+ * que se deriva del presupuesto más largo de la despedida, {@link PRESUPUESTO_DESPEDIDA_FINITA_MS}. No cuesta nada tenerlo así de largo:
+ * un servicio tiene su propio tope de 900 ms en la despedida y todos los caminos acaban en un `process.exit` explícito. (El
+ * temporizador de `WSPool` no tiene `unref`; el valor por defecto, 30 s, dejaría cada petición abandonada un temporizador pendiente
+ * medio minuto.)
+ *
+ * Vive aquí, y no en `crear.ts`, para poder probar el invariante (`crear.ts` no compila en el arnés de pruebas).
+ *
+ * Ojo: esto **no acota la vida del proceso** con un `@mr/core-network` anterior: tras `destroy()` podían seguir vivos un socket con
+ * un `addConnection` pendiente y el bucle de reconexión de `stream()`. En producción no importa porque todos los caminos de la
+ * despedida acaban en un `process.exit` explícito. El arreglo de raíz está ya en `@mr/core-network` (`destroy()` cierra el
+ * handshake que termina después, no abre más conexiones y `stream()` mira `destroyed`); este comentario sigue valiendo para quien
+ * tenga un core-network sin esa versión.
+ */
+export const REQUEST_TIMEOUT_MS = PRESUPUESTO_DESPEDIDA_FINITA_MS;
 
 type TIntento = {tipo: "confirmado"}|{tipo: "rechazado"}|{tipo: "reintentar"|"fallo"; motivo: string};
 
@@ -201,7 +248,7 @@ async function intentar(pool: IPoolHeartbeat, mensaje: IHeartbeat, reloj: IReloj
 /**
  * La despedida con acuse: manda el `parado` con {@link METODO_HEARTBEAT_CONFIRMADO} y espera la confirmación del receptor.
  *
- * 1. **Intento 1** por el pool del emisor, hasta `intentoMs` (300 ms). Es una conexión ya abierta solo si nada la ha cerrado: tras el
+ * 1. **Intento 1** por el pool del emisor, hasta `intentoMs` (300 ms; en una carga finita sin señal, {@link intentoDespedidaFinitaMs}, hasta 1500 ms). Es una conexión ya abierta solo si nada la ha cerrado: tras el
  *    `Shutdown` de un receptor, lo normal es que el pool esté reconectando y este intento sea ya un handshake nuevo.
  * 2. Si el receptor contesta `ok: false` (no conoce el método: receptor anterior), manda el mismo `parado` por
  *    {@link METODO_HEARTBEAT} con `head()` y `vaciar()` y acaba, **sin reintento**.

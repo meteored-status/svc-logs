@@ -1,10 +1,10 @@
 /**
- * Editor: José Antonio Jiménez
- * Fecha: Fri, 17 Jul 2026 10:46:55 GMT
- * Hash: 12300770a8f9e8e4f3ed7f5ee2b565e1
- * Versión: 2026.7.17+1-josantoniojimnez
- * Anterior: 2026.5.21+1-josantoniojimnez
- * Proyecto: https://github.com/meteored-status/svc-logs.git
+ * Editor: Bixus
+ * Fecha: Fri, 27 Nov 2026 09:44:29 GMT
+ * Hash: 0001b1959ab6de8ea2b2e09c717dd49e
+ * Versión: 2026.11.27+3-bixus
+ * Anterior: 2026.7.17+1-josantoniojimnez
+ * Proyecto: https://github.com/alpred/meteored-web-sitemap.git
  */
 
 import {type Configuration} from "@rspack/core";
@@ -35,6 +35,7 @@ import plugins from "./plugins.ts";
  * @property runtime      - Runtime del bundle (`node`, `browser`…).
  * @property database     - Nombre de la BD activa para el entorno (inyectado como `DATABASE`).
  * @property rules        - Ruta a un fichero `rules.js` con reglas de loader adicionales.
+ * @property legacyDecorators - Decoradores con semántica legacy de TypeScript (`mrpack.json → build.legacyDecorators`).
  */
 interface IConfiguracionConfig {
     basedir: string;
@@ -46,6 +47,7 @@ interface IConfiguracionConfig {
     runtime: Runtime;
     database?: string;
     rules?: string;
+    legacyDecorators: boolean;
 }
 
 /**
@@ -59,7 +61,7 @@ interface IConfiguracionConfig {
  * @param config - Parámetros del bundle.
  * @returns Configuración de rspack lista para exportar desde `rspack.config.ts`.
  */
-export default ({basedir, bundle, dependencies, entorno, watch, framework, runtime, database, rules}: IConfiguracionConfig): Configuration => {
+export default ({basedir, bundle, dependencies, entorno, watch, framework, runtime, database, rules, legacyDecorators}: IConfiguracionConfig): Configuration => {
     const desarrollo = !["produccion", "test"].includes(entorno);
     const test = ["desarrollo", "test"].includes(entorno);
     const mode = desarrollo ? "development" : "production";
@@ -91,6 +93,7 @@ export default ({basedir, bundle, dependencies, entorno, watch, framework, runti
             desarrollo,
             test,
             rules,
+            legacyDecorators,
         }),
         plugins: plugins(runtime, framework, {
             basedir,

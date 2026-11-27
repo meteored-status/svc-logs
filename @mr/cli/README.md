@@ -378,6 +378,8 @@ yarn mrpack framework [opciones]
 | `-r` / `--reset`  | Abre la tabla interactiva filtrada a los paquetes instalados, preseleccionados en `resetear`. |
 | `-s` / `--send`   | Abre la tabla interactiva filtrada a los paquetes con cambios locales, preseleccionados en `enviar` / `actualizar+enviar`. |
 | `-y` / `--yes`    | Junto con `-u`, `-r` o `-s`: **omite la tabla** y aplica la acción directamente sobre todos los paquetes sin interacción. |
+| `-b` / `--borrados` | Gestiona la lista de rutas borradas de un framework (`borrados.json`): sacar rutas para resucitarlas y recuperar su último contenido publicado. Ver «Rutas que el paquete ya ha borrado». |
+| `--resucitar=<paquete>:<ruta>` | Deja enviar una ruta de la lista (o `<directorio>/`). Repetible. |
 
 Sin opciones abre un **gestor interactivo** con la tabla completa de paquetes
 disponibles: `@mr/cli`, `@mr/core/*`, `@mr/user/*` y los paquetes legacy `framework/services-*`
@@ -627,6 +629,70 @@ justo antes de `## Salida del proceso`:
 
 En este caso se imprime también un aviso `⚠` con la ruta al log, y en el flujo
 `actualizar+enviar` el envío (`push`) se omite para ese paquete.
+
+#### Ficheros que la versión nueva borra
+
+Un fichero que la versión nueva ya no trae se borra si está igual que en la versión anterior. Si no
+—tiene cambios locales, o no era del paquete y estaba dentro de un directorio que se borra— se queda
+en local con estado **`Conservado`** en el log, que además lo lista en una sección `## Conservados`.
+Un directorio que se borra se recorre fichero a fichero: se borran los intactos y solo se quedan los
+conservados (antes se quedaba entero, sin aviso, en cuanto uno de ellos no cuadraba).
+
+Hay que ocuparse de ellos a mano: desde la versión nueva ya no constan como del paquete, así que
+**ningún update posterior los borra y el siguiente envío los subiría como nuevos**. Por eso la línea
+del paquete sale en `[CONFLICTO]`, se imprime un aviso `⚠` con la lista y el log, y en
+`actualizar+enviar` el envío se omite.
+
+#### Rutas que el paquete ya ha borrado (`borrados.json`)
+
+La vía más frecuente por la que reaparecían en el bucket ficheros borrados no pasa por el update: un
+merge de git entre ramas con versiones distintas del framework conserva los ficheros que solo tiene
+una de ellas y adelanta la `version` del `package.json`, sin que `mrpack` llegue a aplicar el update
+que los borraba. Lo mismo con un fichero que git ignora y que llega borrado por `git pull`. Para
+`mrpack` son ficheros locales, y el envío los subía como nuevos.
+
+Para cortarlo, cada paquete tiene en el bucket, junto a `stable.txt`, un `borrados.json` con cada ruta
+que ha borrado y los hashes con los que se borró. Va aparte del ZIP a propósito: un `@mr/cli` anterior
+que envíe no lo toca, así que no se pierde mientras queden repos sin actualizar.
+
+- **El envío** lo actualiza (añade lo que la versión anterior tenía y la nueva no; quita lo que vuelve a
+  enviarse) y **se niega a subir como nueva una ruta de la lista**: el paquete no se envía y el aviso
+  lista las rutas. Casi siempre son restos que hay que borrar. Si de verdad hay que recuperar una,
+  `yarn mrpack framework --resucitar=<paquete>:<ruta>` (una opción por fichero, o `<directorio>/` para
+  todo lo que cuelga de él; p. ej. `--resucitar=@mr/cli:manifest/workspace/index.md`). Al enviarse, sale
+  de la lista; mientras tanto, el update tampoco la borra.
+- **Orden de subida del envío:** ZIP → `borrados.json` → `stable.txt`. Si se corta antes de
+  `stable.txt`, la versión no llega a publicarse y el reintento vuelve a calcular la lista.
+- Si `borrados.json` no se puede leer o no tiene la forma esperada, el update sigue sin él (los restos se
+  quedan y queda dicho en el log) y el envío no se hace.
+- **El update** borra los restos que siguen en disco con el mismo contenido que se publicó (no pueden
+  ser trabajo de nadie), con estado **`Resto borrado`** y aviso, y deja como `Conservado`, con aviso, los
+  que tienen otro contenido.
+- **Un borrado también puede ser el accidente.** Un envío desde un árbol desfasado borra ficheros
+  vigentes igual que otro los resucita (pasó con los `.run` de `@mr/cli` en octubre). Por eso cada envío
+  avisa de lo que borra y queda vetado, y el bloqueo dice quién y cuándo borró cada ruta y plantea las
+  dos hipótesis: restos que hay que borrar, o un borrado accidental que hay que deshacer con
+  `--resucitar`. Si el mismo envío resucita rutas y borra otras vigentes, lo señala como árbol desfasado.
+- Lo que cuelga de un directorio binario (`.mr-bin`, p. ej. `bin/min`) no entra: cambia de nombre en
+  cada compilación.
+
+**Gestionar la lista: `yarn mrpack framework --borrados`.** Para resucitar algo sin escribir rutas a mano:
+
+1. Se elige el framework (sale cuántas rutas borradas tiene cada uno).
+2. Sale su lista agrupada por directorio, con la versión que borró cada ruta y si sigue en tu disco
+   (`resto`, con el contenido que se publicó, u `otro contenido`). Se marcan rutas sueltas o un
+   directorio entero.
+3. Para las que no están en disco, ofrece escribir en local su último contenido publicado, sacado del
+   ZIP de la versión anterior a la que las borró (prueba las cinco anteriores). Solo toca el disco.
+4. Después pregunta si sacarlas también de `borrados.json` en el bucket: desde ese momento ningún envío
+   las frena y ningún update las borra, **en todos los monorepos**, aunque nadie llegue a enviarlas. Si
+   se contesta que no, se envían igual con `--resucitar` (y salen de la lista al enviarse), sin dejar la
+   protección quitada entre medias. **Pero si alguna está en disco con el contenido que se publicó**
+   (recuperada en el paso 3, o un resto que ya estaba), sacarlas es la opción por defecto: mientras
+   sigan en la lista, el siguiente update —también el que lanza `devel` solo— las borra como restos
+   antes de que se envíen. Si aun así se dice que no, lo avisa con la lista de las que se borrarían. Si un envío ha cambiado la lista mientras tanto, no se guarda y hay
+   que repetirlo (la escritura lleva precondición sobre la generación de GCS; el envío también).
+5. Para que vuelvan al paquete hay que enviarlo: `yarn mrpack framework -s`.
 
 Si hay conflictos de merge en algún fichero, la línea de progreso del paquete muestra
 `[CONFLICTO]` (en morado) en lugar de `[OK       ]`. Una vez terminadas todas las

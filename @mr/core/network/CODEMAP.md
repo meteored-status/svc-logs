@@ -208,6 +208,7 @@ Parsers disponibles: `respuesta` (IRespuesta), `json`, `text`, `buffer`, `arrayB
 | Fichero | Símbolos exportados |
 |---------|---------------------|
 | `client/websocket/index.ts` | `WSPool`, `retardoReposicionMs()` |
+| `client/websocket/cortes.ts` | `Cortes` (fuente de cortes: `Cortes.esperar(promesa, fuentes)`, `cortar(causa)`, `pendientes`) |
 | `client/websocket/result.ts` | `Result`, `WSConnectionError` |
 | `client/websocket/error.ts` | (re-exportado desde `result.ts`) |
 
@@ -215,6 +216,8 @@ Parsers disponibles: `respuesta` (IRespuesta), `json`, `text`, `buffer`, `arrayB
 
 #### `WSPool`
 Pool de conexiones WebSocket reutilizables con circuit breaker, reconexión automática y heartbeat.
+
+Las esperas de `stream()` (un frame, el backoff de reconexión) pasan por `Cortes.esperar()`, con un `Cortes` por conexión (`ISocketConnection.cortes`, cortado al cerrarse, fallar o vencer el heartbeat) y otro por petición (timeout global). No usar `Promise.race` contra promesas de vida larga (la de la conexión vive hasta 540 s o más): V8 retiene una reacción por espera (≈260 B por frame).
 
 ```
 WSPool                                    (singleton por socket+reconnect)

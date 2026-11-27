@@ -1,13 +1,137 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
-import {createWorkspaceRule, isModuleLine, SKIP_DIRS} from "../rule-factory.mjs";
+import {createWorkspaceRule, SKIP_DIRS} from "../rule-factory.mjs";
 
 /**
- * Regexp para extraer el nombre corto del paquete @mr (primer segmento de path).
- * Ejemplo: "@mr/core-network/route" → captura "core-network".
+ * Codigo inmediatamente anterior a una cadena que la convierte en especificador de modulo: `from`,
+ * `import` (de efecto lateral), `import(` o `require(`.
  */
-const MR_SEGMENT_RE = /@mr\/([\w-]+)/g;
+const ANTES_DE_ESPECIFICADOR_RE = /(?:\bfrom|\bimport|\bimport\s*\(|\brequire\s*\()\s*$/;
+
+/** Nombre del paquete de un especificador `@mr/<paquete>[/<ruta>]`. */
+const PAQUETE_MR_RE = /^(@mr\/[\w-]+)(?:\/|$)/;
+
+/**
+ * Especificadores de modulo de un fichero: las cadenas que van justo detras de `from`, `import`,
+ * `import(` o `require(` **en el codigo**. Recorre el fichero separando codigo, cadenas, plantillas y
+ * comentarios, porque mirar linea a linea no basta: antes bastaba con que una linea empezase por
+ * `export` para que cualquier `@mr/...` de ella contase, y `export const RUTA = "@mr/core/workload/..."`
+ * declaraba el paquete `@mr/core`, que no existe, y dejaba `yarn install` roto. Tampoco cuenta el
+ * codigo escrito dentro de una plantilla (el contenido que genera `mrpack init`, los casos de un
+ * test…), salvo lo que va en sus `${...}`, que si es codigo.
+ *
+ * No entiende las expresiones regulares literales: una con comillas dentro podria desordenar el
+ * recorrido. La regla solo declara paquetes que existen como workspace, asi que un error ahi no puede
+ * dejar el monorepo sin instalar.
+ *
+ * @param {string} content - Contenido del fichero .ts.
+ * @returns {string[]}
+ */
+export function especificadores(content) {
+    const salida = [];
+    const n = content.length;
+    let i = 0;
+
+    /**
+     * Recorre codigo desde `i`. Dentro de un `${...}` (`enExpresion`) termina en la `}` que lo cierra.
+     *
+     * @param {boolean} enExpresion
+     */
+    function codigo(enExpresion) {
+        let previo = "";
+        let llaves = 0;
+        while (i < n) {
+            const c = content[i];
+            const d = content[i + 1];
+            if (c === "/" && d === "/") {
+                const fin = content.indexOf("\n", i);
+                i = fin < 0 ? n : fin;
+                continue;
+            }
+            if (c === "/" && d === "*") {
+                const fin = content.indexOf("*/", i + 2);
+                i = fin < 0 ? n : fin + 2;
+                previo += " ";
+                continue;
+            }
+            if (c === "\"" || c === "'") {
+                let valor = "";
+                i++;
+                while (i < n && content[i] !== c && content[i] !== "\n") {
+                    if (content[i] === "\\") {
+                        i++;
+                    }
+                    valor += content[i] ?? "";
+                    i++;
+                }
+                i++;
+                if (ANTES_DE_ESPECIFICADOR_RE.test(previo)) {
+                    salida.push(valor);
+                }
+                previo = "";
+                continue;
+            }
+            if (c === "`") {
+                i++;
+                plantilla();
+                previo = "";
+                continue;
+            }
+            if (enExpresion) {
+                if (c === "{") {
+                    llaves++;
+                } else if (c === "}") {
+                    if (llaves === 0) {
+                        i++;
+                        return;
+                    }
+                    llaves--;
+                }
+            }
+            previo = (previo + c).slice(-40);
+            i++;
+        }
+    }
+
+    /** Recorre el texto de una plantilla desde `i` hasta su comilla de cierre. */
+    function plantilla() {
+        while (i < n) {
+            const c = content[i];
+            if (c === "\\") {
+                i += 2;
+            } else if (c === "`") {
+                i++;
+                return;
+            } else if (c === "$" && content[i + 1] === "{") {
+                i += 2;
+                codigo(true);
+            } else {
+                i++;
+            }
+        }
+    }
+
+    codigo(false);
+    return salida;
+}
+
+/**
+ * Paquetes `@mr/*` que importa un fichero.
+ *
+ * @param {string} content - Contenido del fichero .ts.
+ * @returns {Set<string>}
+ */
+export function paquetesMrImportados(content) {
+    const found = new Set();
+    for (const especificador of especificadores(content)) {
+        const m = PAQUETE_MR_RE.exec(especificador);
+        if (m !== null) {
+            found.add(m[1]);
+        }
+    }
+    return found;
+}
 
 // ─── Utilidades ────────────────────────────────────────────────────────────────
 
@@ -48,17 +172,9 @@ async function collectMrImports(workspaceDir, ownName) {
     const found = new Set();
     for (const file of files) {
         const content = await fs.readFile(file, "utf8").catch(() => "");
-        for (const line of content.split("\n")) {
-            if (!isModuleLine(line)) {
-                continue;
-            }
-            MR_SEGMENT_RE.lastIndex = 0;
-            let m;
-            while ((m = MR_SEGMENT_RE.exec(line)) !== null) {
-                const pkg = `@mr/${m[1]}`;
-                if (pkg !== ownName) {
-                    found.add(pkg);
-                }
+        for (const pkg of paquetesMrImportados(content)) {
+            if (pkg !== ownName) {
+                found.add(pkg);
             }
         }
     }
@@ -107,7 +223,9 @@ async function findWorkspaceDirs(rootDir) {
  *  2. Compara los paquetes encontrados con `dependencies`, `devDependencies`,
  *     `peerDependencies` y `optionalDependencies` del package.json.
  *  3. Añade como `devDependencies` (con version `"workspace:*"`) cualquier
- *     paquete `@mr/*` que no estuviera declarado.
+ *     paquete `@mr/*` que no estuviera declarado **y que sea un workspace del
+ *     monorepo**. Un `@mr/*` que no existe no se declara nunca: con
+ *     `workspace:*` deja `yarn install` roto en todo el monorepo.
  *
  * Se ejecuta siempre que haya algun patch de fichero pendiente, por lo que
  * actua como guardia automatico de consistencia tras cualquier migracion.
@@ -117,21 +235,23 @@ export const syncMrDevDepsRule = createWorkspaceRule({
     summary: "Sincroniza @mr/* en devDependencies segun imports .ts de cada workspace",
     async run(rootDir) {
         const workspaceDirs = await findWorkspaceDirs(rootDir);
-        let changed = 0;
-
+        const paquetes = [];
         for (const wsDir of workspaceDirs) {
             const pkgPath = path.join(wsDir, "package.json");
             const raw = await fs.readFile(pkgPath, "utf8").catch(() => null);
             if (raw === null) {
                 continue;
             }
-
-            let pkg;
             try {
-                pkg = JSON.parse(raw);
+                paquetes.push({wsDir, pkgPath, pkg: JSON.parse(raw)});
             } catch {
                 continue;
             }
+        }
+        const existentes = new Set(paquetes.map(({pkg}) => pkg.name).filter((name) => typeof name === "string"));
+        let changed = 0;
+
+        for (const {wsDir, pkgPath, pkg} of paquetes) {
 
             const ownName = typeof pkg.name === "string" ? pkg.name : "";
             const mrImports = await collectMrImports(wsDir, ownName);
@@ -149,7 +269,7 @@ export const syncMrDevDepsRule = createWorkspaceRule({
             };
 
             const missing = [...mrImports]
-                .filter((dep) => !allDeclared[dep])
+                .filter((dep) => existentes.has(dep) && !allDeclared[dep])
                 .sort((a, b) => a.localeCompare(b));
 
             if (missing.length === 0) {

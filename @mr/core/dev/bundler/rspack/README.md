@@ -105,7 +105,7 @@ Se incluye también una función de externals que resuelve **sub-paths**
 
 | Condición | Loader | Descripción |
 |-----------|--------|-------------|
-| Siempre | `builtin:swc-loader` | Transpila TypeScript con SWC integrado en rspack. Soporta decoradores y `decoratorMetadata`. |
+| Siempre | `builtin:swc-loader` | Transpila TypeScript con SWC integrado en rspack. Soporta decoradores y `decoratorMetadata`. Decoradores del estándar (`2023-11`) por defecto; legacy de TypeScript con `build.legacyDecorators: true` en el `mrpack.json`. |
 | `componentes.pug = true` | `pug3-loader` | Compila plantillas `.pug`. `pretty: true` en desarrollo. |
 | `css ≠ DESACTIVADO` | `css-loader` | Procesa `@import` y `url()` en CSS y SASS. sourceMap en desarrollo/test. |
 | `css = INYECTADO` | `style-loader` | Inyecta CSS en el `<head>` del documento. |
