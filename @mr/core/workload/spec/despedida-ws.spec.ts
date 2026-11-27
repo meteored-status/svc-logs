@@ -1,8 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 18 Nov 2026 15:20:23 GMT
- * Hash: 03760592c8d5e0133e16f60cb87b9291
- * Versión: 2026.11.18+1-bixus
+ * Fecha: Fri, 27 Nov 2026 06:53:27 GMT
+ * Hash: 207ba2ef1eeb79188b46e6f34428247d
+ * Versión: 2026.11.27+1-bixus
+ * Anterior: 2026.11.18+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -16,7 +17,7 @@ import type {AddressInfo} from "node:net";
 import type {Duplex} from "node:stream";
 
 import {WSPool} from "../../network/client/websocket";
-import {type IRelojDespedida, despedirConfirmado} from "../heartbeat/despedida";
+import {type IRelojDespedida, despedirConfirmado, intentoDespedidaFinitaMs} from "../heartbeat/despedida";
 import {type IHeartbeat, METODO_HEARTBEAT, METODO_HEARTBEAT_CONFIRMADO} from "../heartbeat/interface";
 import {adaptarPool} from "../heartbeat/pool";
 
@@ -136,8 +137,8 @@ class ServidorFalso {
 const REQUEST_TIMEOUT_MS = 400;
 
 /** Un emisor contra `url`: el pool caliente y la fábrica de pools nuevos, como en `crear.ts`. */
-function emisorHacia(url: string) {
-    const base = {socket: url, minConnections: 1, requestTimeoutMs: REQUEST_TIMEOUT_MS, heartbeatTimeoutMs: 25_000};
+function emisorHacia(url: string, requestTimeoutMs = REQUEST_TIMEOUT_MS) {
+    const base = {socket: url, minConnections: 1, requestTimeoutMs, heartbeatTimeoutMs: 25_000};
 
     return {
         pool: adaptarPool(WSPool.get(base)),
@@ -225,5 +226,20 @@ describe("despedida contra un servidor WebSocket real", () => {
         assert.equal(informe.intentos, 2);
         assert.match(informe.motivo ?? "", /^intento 1: sin respuesta en 120 ms \(había conexión desde los \d+ ms\); intento 2: sin respuesta en \d+ ms \(había conexión desde los \d+ ms\)$/);
         assert.equal(servidor.peticiones.length >= 2, true, "las dos peticiones llegaron al servidor: había conexión de verdad");
+    });
+
+    it("receptor lento (responde a los 600 ms, como un cron corto lejos del receptor): con 900/300 no se confirma, con el reparto de una carga finita sí, en el intento 1", async () => {
+        const lento: TComportamiento = (_peticion, responder) => { setTimeout(() => { responder(CONFIRMADO); }, 600); };
+
+        const servidorAntes = await levantar(lento);
+        const antes = await despedirConfirmado({...emisorHacia(servidorAntes.url, 1500), mensaje: MENSAJE, reloj: RELOJ});
+        assert.equal(antes.resultado, "sin-confirmar", `antes: ${JSON.stringify(antes)}`);
+
+        const servidorAhora = await levantar(lento);
+        const presupuestoMs = 2900;
+        const ahora = await despedirConfirmado({...emisorHacia(servidorAhora.url, 1500), mensaje: MENSAJE, reloj: RELOJ, presupuestoMs, intentoMs: intentoDespedidaFinitaMs(presupuestoMs)});
+        assert.equal(ahora.resultado, "confirmado", `ahora: ${JSON.stringify(ahora)}`);
+        assert.equal(ahora.intentos, 1);
+        assert.equal(servidorAhora.peticiones.length, 1);
     });
 });

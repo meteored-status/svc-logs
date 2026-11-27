@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 18 Nov 2026 15:20:23 GMT
- * Hash: 28083870e2614b95704c6d3aec755ddb
- * Versión: 2026.11.18+1-bixus
- * Anterior: 2026.11.13+1-bixus
+ * Fecha: Thu, 26 Nov 2026 11:31:04 GMT
+ * Hash: b282839ca26461604181a4080b276308
+ * Versión: 2026.11.26+1-bixus
+ * Anterior: 2026.11.18+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -14,6 +14,7 @@ import crypto from "node:crypto";
 import {Deferred, PromiseDelayed} from "services-comun/modules/utiles/promise";
 import {error, warning} from "services-comun/modules/utiles/log";
 
+import {Cortes} from "./cortes";
 import type {IMessageClient, IMessageServerOK, IStreamFrame, MessageServer} from "../../metadata/websocket/message";
 import {Result} from "./result";
 import {WSConnectionError} from "./error";
@@ -108,14 +109,15 @@ interface IWSPoolVaciarConfig {
  * @property ws - Socket WebSocket nativo asociado a esta entrada.
  * @property eol - Código de cierre WebSocket cuando la conexión ha llegado al final de su vida.
  *   `0` indica que la conexión sigue activa.
- * @property abort - Promesa diferida que se rechaza cuando la conexión se cierra o produce un error.
- *   Permite interrumpir generators que estén esperando mensajes de este socket.
+ * @property cortes - Fuente de cortes que se corta cuando la conexión se cierra o produce un error.
+ *   Permite interrumpir generators que estén esperando mensajes de este socket sin que cada espera quede
+ *   enganchada a la conexión (ver {@link Cortes}).
  */
 interface ISocketConnection {
     i: number;
     ws: WebSocket;
     eol: number;
-    abort: Deferred<never>;
+    cortes: Cortes;
 }
 
 /**
@@ -495,9 +497,8 @@ export class WSPool {
             i,
             ws,
             eol: 0,
-            abort: new Deferred<never>(),
+            cortes: new Cortes(),
         } as ISocketConnection;
-        socket.abort.promise.catch(()=>undefined);
 
         const promesa = new Deferred<ISocketConnection>();
 
@@ -561,9 +562,9 @@ export class WSPool {
      *
      * - **message**: procesa pings de liveness (`"Alive"`) y shutdown (`"Shutdown"`)
      *   del servidor. Los mensajes con `id` (respuestas a peticiones) se ignoran aquí.
-     * - **close**: limpia listeners, rechaza {@link ISocketConnection.abort} y, si la
+     * - **close**: limpia listeners, corta {@link ISocketConnection.cortes} y, si la
      *   conexión no había marcado fin de vida, repone el pool.
-     * - **error**: registra el fallo, rechaza {@link ISocketConnection.abort} y elimina
+     * - **error**: registra el fallo, corta {@link ISocketConnection.cortes} y elimina
      *   la conexión del pool.
      *
      * @param socket - Conexión sobre la que instalar los listeners.
@@ -577,9 +578,9 @@ export class WSPool {
             }
             heartbeatTimer = setTimeout(() => {
                 // Timeout de heartbeat: interrumpir streams activos y eliminar del pool.
-                // abort.reject() despierta cualquier stream que esté esperando en Promise.race;
+                // cortes.cortar() despierta cualquier stream que esté esperando una respuesta;
                 // deleteConnection() lo retira del pool y cierra el socket si está en available.
-                socket.abort.reject(new Error("Heartbeat timeout"));
+                socket.cortes.cortar(new Error("Heartbeat timeout"));
                 this.deleteConnection(socket, 1000);
             }, this.heartbeatTimeoutMs);
         };
@@ -615,7 +616,7 @@ export class WSPool {
             socket.ws.removeEventListener("message", messageHandler);
             socket.ws.removeEventListener('close', closeHandler);
             socket.ws.removeEventListener('error', errorHandler);
-            socket.abort.reject(new Error(`WebSocket closed: ${event.code} ${event.reason}`));
+            socket.cortes.cortar(new Error(`WebSocket closed: ${event.code} ${event.reason}`));
             if (socket.eol === 0) {
                 this.deleteConnection(socket, event.code ?? 1001);
             }
@@ -634,7 +635,7 @@ export class WSPool {
                     error("WebSocket error:", JSON.stringify(event));
                 }
             }
-            socket.abort.reject(new Error(`WebSocket error`));
+            socket.cortes.cortar(new Error(`WebSocket error`));
             this.deleteConnection(socket, 1006);
         }
 
@@ -923,8 +924,9 @@ export class WSPool {
      *    En cuanto `streamDone` es `true`, devuelve la conexión al pool **antes** de ceder el último
      *    frame: el consumidor habitual (`Result.next()`) lee uno solo y abandona el generator, así
      *    que lo que se deje para el `finally` no se ejecuta nunca.
-     * 4. Usa `Promise.race` entre la llegada de nuevos mensajes, {@link ISocketConnection.abort}
-     *    y el timeout global para detectar cierres o expiración.
+     * 4. Espera la llegada de nuevos mensajes con {@link Cortes.esperar}, que la interrumpe si la conexión
+     *    ({@link ISocketConnection.cortes}) se cierra o vence el timeout global, sin dejar reacciones en promesas
+     *    de vida larga.
      * 5. Si el socket se cierra y `reconnect === true`, descarta la cola y repite desde el paso 1.
      *    Si `reconnect === false`, se supera el límite o expira el timeout, propaga el error.
      *
@@ -946,14 +948,13 @@ export class WSPool {
         let reconnectAttempts = 0;
 
         // Timeout global cancelable para toda la petición (incluidos reintentos).
-        // Usar un Deferred permite limpiar el timer en el finally y distinguir el timeout
+        // Usar un Cortes permite limpiar el timer en el finally y distinguir el timeout
         // de una caída de red para evitar reconectar (lo que duplicaría la petición).
         let timeoutFired = false;
-        const requestTimeoutDeferred = new Deferred<never>();
-        requestTimeoutDeferred.promise.catch(() => undefined); // evitar unhandled rejection
+        const requestTimeout = new Cortes();
         const requestTimeoutTimer = setTimeout(() => {
             timeoutFired = true;
-            requestTimeoutDeferred.reject(new Error(`WebSocket request timeout (${this.requestTimeoutMs}ms) for method ${method}`));
+            requestTimeout.cortar(new Error(`WebSocket request timeout (${this.requestTimeoutMs}ms) for method ${method}`));
         }, this.requestTimeoutMs);
 
         try {
@@ -1062,11 +1063,7 @@ export class WSPool {
                             // Recomprobar DESPUÉS de asignar
                             if (queue.length === 0 && !streamDone) {
                                 try {
-                                    await Promise.race([
-                                        waiter.promise,
-                                        conexion.abort.promise,
-                                        requestTimeoutDeferred.promise,
-                                    ]);
+                                    await Cortes.esperar(waiter.promise, [conexion.cortes, requestTimeout]);
                                 } catch (err) {
                                     if (timeoutFired) {
                                         // Timeout global: error definitivo, no reconectar
@@ -1122,7 +1119,7 @@ export class WSPool {
                 // Si el servidor está reiniciando y aún no acepta conexiones, en lugar de
                 // fallar en el primer intento el bucle sigue esperando con backoff creciente
                 // (100 ms, 200 ms, 400 ms… hasta RECONNECT_MAX_MS) y respeta el presupuesto
-                // total de requestTimeoutMs usando Promise.race en cada espera.
+                // total de requestTimeoutMs cortando cada espera con requestTimeout.
                 {
                     let reconnected = false;
                     while (!reconnected) {
@@ -1136,10 +1133,7 @@ export class WSPool {
                         );
                         // Esperar con backoff; salir inmediatamente si el timeout global disparó
                         try {
-                            await Promise.race([
-                                PromiseDelayed(baseDelay + Math.floor(Math.random() * baseDelay * 0.2)),
-                                requestTimeoutDeferred.promise,
-                            ]);
+                            await Cortes.esperar(PromiseDelayed(baseDelay + Math.floor(Math.random() * baseDelay * 0.2)), [requestTimeout]);
                         } catch {
                             throw new Error(`WebSocket request timeout (${this.requestTimeoutMs}ms) for method ${method}`);
                         }

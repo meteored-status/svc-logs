@@ -2,6 +2,138 @@
 
 ---
 
+## 2026.11.27 10:56 — [Jose]
+
+### Changed
+- Plantilla del `.gitignore` de `mrpack init` (`init/ignore.ts`): añade `.idea/dataSources/data_sources_history.xml`, el
+  historial de consultas de PhpStorm, que es de cada persona y puede llevar SQL con datos. Ojo: el `.gitignore` no saca del
+  repo lo que ya estaba versionado; en los monorepos donde este fichero o `.idea/dataSources.local.xml` estén versionados hay
+  que hacer `git rm --cached` a mano (comprobado en web-widget, donde lo estaban los dos).
+
+## 2026.11.27 09:49 — [Jose]
+
+### Added
+- El normalizador de la sección `build` del manifest (`clases/manifest/workspace/build/index.ts`, `check()`) conserva
+  `build.legacyDecorators: true` (ver `@mr/core-dev`). Antes reconstruía `build` desde cero y la clave se perdía.
+
+### Fixed
+- `deployment/std/Dockerfile` y `Dockerfile-next`: se quita el `apk add build-base python3` que se había duplicado en la
+  etapa `deps`. Ahí no sirve: instala con `YARN_ENABLE_SCRIPTS=false`, así que nada compila, y corre en `$BUILDPLATFORM`,
+  así que compilaría para la arquitectura equivocada. El compilador sigue en la etapa `build`, que es la que compila
+  `bufferutil` en la arquitectura destino.
+
+## 2026.11.24 16:53 — [Jose]
+
+### Added
+- `yarn mrpack framework --borrados`: Esc o ← en la lista de rutas vuelve a la de frameworks (con el último elegido
+  marcado), y en la de frameworks sale sin cambios, como en las demás pantallas interactivas de mrpack. Inquirer no trae
+  ninguna de las dos para `select` ni `checkbox`: se cancela el prompt con su `AbortSignal` al recibir la tecla y se borra
+  de pantalla (`clearPromptOnDone`); la ayuda de teclas lo muestra («esc/← volver», «esc/← salir»). Probado con inquirer
+  real en un pseudo-terminal.
+
+## 2026.11.24 16:48 — [Jose]
+
+### Fixed
+- `yarn mrpack framework --borrados`: en una consola baja la lista de rutas no se podía navegar ni se veía. El alto de
+  la lista era fijo (25, y 20 en la de frameworks) y, si el prompt no cabía, el terminal hacía scroll e inquirer no podía
+  subir a repintar. Ahora el alto se calcula con las filas y columnas de la consola, descontando el mensaje y la ayuda
+  de teclas (`gestor/pagina.ts`, `alturaPagina()`, con prueba), y el mensaje de la lista es más corto.
+
+## 2026.11.24 16:32 — [Jose]
+
+### Changed
+- Avisos del update sobre restos y conservados, tras probarlo en `mr/svc-esqui` con el bundle real (services-comun bajado a
+  2026.11.18+1 con dos restos de `modules/traduccion/v2/` y un fichero de la lista con otro contenido: borró los dos y el
+  directorio, conservó el otro y no tocó nada más). La línea del paquete en la tabla solo dice cuántos se conservan
+  («Actualizado; N conservados»): se recorta a 30 caracteres y la lista salía cortada a media frase. El aviso de restos cuenta
+  solo ficheros y nombra aparte los directorios que han quedado vacíos (antes salían «3 restos» por 2 ficheros y su
+  directorio). El `.pull.md` da el comando completo para resucitar (`-s --resucitar`).
+
+## 2026.11.24 13:49 — [Jose]
+
+### Added
+- **`yarn mrpack framework --borrados` (`-b`)**: gestiona la lista de rutas borradas de un framework (`borrados.json`) sin
+  escribir rutas a mano en `--resucitar`. Se elige el framework; su lista sale agrupada por directorio, con la versión que
+  borró cada ruta y si sigue en disco (resto u otro contenido); se marcan rutas o directorios. Primero, para las que no están
+  en disco, ofrece escribir en local su último contenido publicado (del ZIP de la versión anterior al borrado), que solo toca
+  el disco; después pregunta si sacarlas de la lista en el bucket (desde ese momento, en todos los monorepos, ningún envío las
+  frena y ningún update las borra) o dejarlo para el envío con `--resucitar`. `gestor/borrados.ts`, y en `Paquete`
+  `leerBorrados()`, `estadoBorrados()`, `resucitarBorrados()` y `recuperarPublicado()`. `-u`, `-r`, `-s` y `-b` ya no se
+  combinan en silencio: con más de una, error. Si alguna de las elegidas queda en disco con el contenido que se publicó
+  (recuperada, o un resto que ya estaba), sacarlas de la lista es la opción por defecto y se explica por qué: si no, el
+  siguiente update, también el de `devel`, las borraría como restos antes del envío (lo señaló fable-architect;
+  `expuestasAlUpdate()`). La escritura con precondición se ha probado contra el bucket real en una ruta desechable: con
+  generación 0 sobre un fichero existente y con una generación caducada, GCS la rechaza y no pisa nada.
+
+### Changed
+- **`borrados.json` se escribe con precondición** sobre la generación de GCS que se leyó (`getBorradosConGeneracion()`):
+  si otro envío o una gestión la ha cambiado entre medias, la escritura falla en vez de pisarla. La generación se pasa
+  explícita desde la lectura, y una lectura que se cruza con una escritura se repite en vez de tomarse por «no hay lista».
+  En el envío, ese fallo deja la versión sin publicar (sin `stable.txt`) y el `package.json` en la anterior; el ZIP de esa
+  versión sí queda en el bucket (se pisa en el reintento; no se sube con «solo si no existe» porque el reintento calcula el
+  mismo nombre y quedaría bloqueado).
+- Pruebas: la lógica nueva en `spec/paquete/borrados.spec.ts`; la gestión (estado, resucitar, recuperar y enviar) y la
+  precondición con la clase real de almacenamiento, en la prueba de integración fuera del repo.
+
+## 2026.11.24 12:20 — [Jose]
+
+### Fixed
+- **Ficheros borrados del framework que volvían a subirse.** La vía más frecuente es un merge de git entre ramas con
+  versiones distintas del framework: conserva los ficheros que solo tiene una de ellas y adelanta la `version` del
+  `package.json` sin que el update que los borraba llegue a ejecutarse (comprobado en svc-hub: merge `de04195` del 10-29 y
+  envíos 10.29+3 y 11.10+1). También ficheros que git ignora y que llegan borrados por `git pull` (`bin/mrdev.js`, borrado en
+  junio, sigue en disco en dos clones). Para `mrpack` eran ficheros locales y el envío los subía.
+  - **`borrados.json` por paquete** en el bucket, junto a `stable.txt` (`paquete/borrados.ts`, `PaqueteStorage.getBorrados()`
+    y `subirBorrados()`): cada ruta borrada con los hashes con los que se borró. Va aparte del ZIP para que un `@mr/cli`
+    anterior que envíe no la pierda. Excluye lo que cuelga de un directorio binario (`bin/min`).
+  - **El envío** la actualiza y **no envía** si trae como nueva una ruta de la lista; el aviso las lista. Para recuperar una a
+    propósito: `yarn mrpack framework --resucitar=<paquete>:<ruta>`.
+  - **El update** borra los restos con el mismo contenido que se publicó y avisa (`Conservado`) de los que tienen otro.
+  - La lista de 2026 se ha reconstruido del historial del bucket para @mr/cli, @mr/core-* y services-comun(-status), con todos
+    los contenidos que llegó a publicar cada ruta (no solo el último); hay que subirla antes de enviar este `@mr/cli` (ver README,
+    «Rutas que el paquete ya ha borrado»). Los otros 12 paquetes del bucket empiezan con la lista vacía.
+  - Para el envío, la versión anterior se clona antes de reescanear el disco: sin eso, «Actualizar + enviar» comparaba el
+    árbol local consigo mismo y ni frenaba ni apuntaba borrados (lo vio la revisión de opus-planner). La lista se sube tras el
+    ZIP y antes de `stable.txt`; una lista ilegible no rompe el update (sigue sin ella) y frena el envío; `--resucitar` también
+    vale para un directorio (`dir/`) y evita que el update borre lo que se va a resucitar; un directorio local solo se quita si
+    se ha borrado algo y no queda nada en disco.
+  - **Un borrado también puede ser el accidente** (lo midió la revisión de fable-architect: el 10.16 un envío desde un árbol
+    desfasado borró los `.run` vigentes de `@mr/cli` y el del 10.19 los restauró; con la lista, ese envío reparador se habría
+    frenado y el update los habría borrado en todos los repos). Por eso: el bloqueo dice quién y cuándo borró cada ruta y
+    plantea las dos hipótesis (restos que borrar, o un borrado accidental que deshacer con `--resucitar`), y señala el árbol
+    desfasado si el mismo envío resucita y borra; cada envío avisa de lo que borra y queda vetado (`Paquete.borradosEnvio`);
+    y lo que borra el update sale como `Resto borrado`, con aviso, no como `OK`.
+  - Comprobado con el caso de svc-hub (árbol de 11.2+4 con los restos, update a 11.9+15): sin lista se quedan; con ella se
+    borran, y un `.run.xml` con otro contenido queda conservado y avisado. Pruebas de la lógica en `spec/paquete/borrados.spec.ts`,
+    y una de integración fuera del repo (el arnés no carga `paquete/index.ts`) con un bucket en memoria: envío que borra, envío
+    bloqueado tras un merge, `--resucitar`, y update + envío; falla entera sin el clonado y el orden de subida.
+
+## 2026.11.24 10:58 — [Jose]
+
+### Fixed
+- **El update dejaba sin avisar ficheros que la versión nueva borra.** Solo borra lo que la versión nueva ya no trae si está
+  igual que en la anterior, y lo que no, se quedaba en local sin aviso: un fichero con cambios salía como `OK` en el log, y un
+  directorio se conservaba **entero** —intactos incluidos— en cuanto un solo fichero no cuadraba (un `.run.xml` que el IDE
+  reescribe, un CODEMAP retocado, un fichero que no era del paquete), sin ninguna entrada. Desde la versión nueva ya no constan
+  como del paquete, así que ningún update posterior los borraba y el siguiente envío los subía como nuevos.
+  **No es la causa principal de los ficheros borrados que reaparecen en el bucket**: los casos seguidos hasta el origen
+  (svc-hub 10.29+3 y 11.10+1, svc-panel-intranet) vienen de merges de git entre ramas con versiones distintas del framework,
+  que conservan los ficheros y adelantan la `version` sin pasar por el update. Eso está sin resolver y no lo cubre este cambio.
+  - Un directorio que se borra se recorre fichero a fichero (`borrarConCambios()` en `paquete/directory.ts`): se borran los
+    intactos y solo se quedan los que tienen cambios o no eran del paquete.
+  - Lo que se queda sale con el estado nuevo `"conservado"` (`IEntradaActualizacion`): `[CONFLICTO]` en la línea del paquete,
+    un aviso `⚠` con la lista (también si hubo conflictos de merge), una sección `## Conservados` en el `.pull.md`, y en
+    `actualizar+enviar` **no se envía**.
+  - En un directorio binario (`.mr-bin`) lo que la versión nueva borra se borra siempre, aunque no cuadre: es salida de
+    compilación, como `bin/min` recompilado en local. Dentro de un directorio que se borra, los hijos que lista su `.mr-bin` se
+    tratan como binarios.
+  - Un `.mr-bin` que la versión nueva quita de un directorio que sigue existiendo ya no se queda en local sin entrada
+    (`_procesarExistentes()` lo saltaba): se trata como cualquier fichero borrado.
+  - Comprobado con el update real 2026.11.2+2 → 2026.11.2+3 de `@mr/cli` (el que borró `manifest/workspace/` y `src/mrlang/`)
+    sobre copias con un fichero extra y con uno modificado, y con seis casos de prueba (cinco fallan con el código anterior). No
+    están en `spec/`: el arnés compila a CommonJS sin empaquetar y no puede cargar nada que importe `paquete/file.ts`
+    (`node-diff3` es solo ESM, y las fuentes de `@mr/core-cli` importan sin extensión).
+
 ## 2026.11.20 10:06 — [Jose]
 
 ### Fixed

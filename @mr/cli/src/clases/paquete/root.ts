@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 09 Nov 2026 07:46:18 GMT
- * Hash: f80f1b8d634c887e6eea29d1dfab1115
- * Versión: 2026.11.9+2-bixus
- * Anterior: 2026.9.23+2-bixus
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 847e7f89b9d0ec36b232548545b36bd2
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.11.9+2-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -14,6 +14,7 @@ import {readDir, readFileString, safeWrite, unlink} from "@mr/core-cli/fs";
 import {incrementarVersion} from "../../utiles/version";
 import {Comando} from "../comando";
 import {type IPaqueteDirectory, PaqueteDirectory} from "./directory";
+import type {TBorrados} from "./borrados";
 import {type IEntradaActualizacion, type IUpdateTracker} from "./file";
 import {packageJsonTrasUpdate} from "./package-json";
 
@@ -55,6 +56,15 @@ export async function getProyectoUrl(basedir: string): Promise<string> {
     }
     // Elimina credenciales embebidas: https://token@host → https://host
     return result.stdout.trim().replace(/^(https?:\/\/)[^@]+@/, "$1");
+}
+
+/**
+ * Opciones de {@link PaqueteDirectoryRoot.actualizarVersion}.
+ *
+ * @property borrados - Rutas que el paquete ya ha borrado (`borrados.json`).
+ */
+export interface IActualizarVersionConfig {
+    borrados?: TBorrados;
 }
 
 /**
@@ -127,16 +137,18 @@ export class PaqueteDirectoryRoot extends PaqueteDirectory {
      *
      * @param nuevo    - Estado publicado que se quiere aplicar.
      * @param antiguo  - Estado publicado anterior (base del diff3).
+     * @param config   - Opciones; `borrados` es la lista de rutas que el paquete ya ha borrado, para limpiar
+     *                   los restos (ver `borrados.ts`). Sin ella, esos restos no se tocan.
      * @returns Resultado de la actualización: si hubo cambios, si hay conflictos y las entradas modificadas.
      */
-    public async actualizarVersion(nuevo: PaqueteDirectoryRootFiles, antiguo: PaqueteDirectoryRootFiles): Promise<{actualizado: boolean; conflicto: boolean; entradas: IEntradaActualizacion[]}> {
+    public async actualizarVersion(nuevo: PaqueteDirectoryRootFiles, antiguo: PaqueteDirectoryRootFiles, {borrados}: IActualizarVersionConfig = {}): Promise<{actualizado: boolean; conflicto: boolean; entradas: IEntradaActualizacion[]}> {
         await this.crearVersion("mr-cli");
 
         if (nuevo.status===undefined) {
             return {actualizado: false, conflicto: false, entradas: []};
         }
 
-        const tracker: IUpdateTracker = {hayConflictos: false, entradas: []};
+        const tracker: IUpdateTracker = {hayConflictos: false, entradas: [], borrados};
         await this.checkCambios(this.basedir, this, antiguo, nuevo, false, tracker);
 
         const remoto = await nuevo.files["package.json"].async("text");

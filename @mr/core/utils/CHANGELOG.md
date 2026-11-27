@@ -4,7 +4,7 @@
 
 ### Added
 
-- **Unidades** (`src/unidades/`, exports `./unidades`, `./unidades/portal` y `./unidades/*`): las unidades de medida, movidas desde `services-comun` y separadas por magnitud, y su uso por portal.
+- **Unidades** (`src/unidades/`, exports `./unidades`, `./unidades/portal`, `./unidades/portal/lasts` y `./unidades/*`): las unidades de medida, movidas desde `services-comun` y separadas por magnitud, y su uso por portal, incluida la configuración de las últimas localidades (`LastsPortal`: `ids` del portal y `maxLast`, 4 por defecto).
 - **APIs de geolocalización** (`src/navegador/apis/geolocation.ts`, export `./apis/geolocation`): `requestGeolocation` y `getLocation`, movidas desde `@mr/user-mr-components`.
 - **Comunicación** (`src/navegador/communication/`, `src/navegador/objects/interceptar.ts` y `src/navegador/storages/cookies/`): `Comunicacion` con estrategias y eventos propios (`EstrategiaNavegador` y sus transportes), conexión directa de un objeto ya construido con `Comunicacion.conectar` y las cookies. **BREAKING:** desaparece la interfaz pública (`Comunicacion.add`, `conectarInterfaz`, `crearInterfazPublica`...): todo se conecta con `Comunicacion.conectar(nombre, instancia, signal?)`; `conectarInterfaz(this, {nombre, comunicacion})` pasa a `comunicacion?.conectar(nombre, this)`.
 

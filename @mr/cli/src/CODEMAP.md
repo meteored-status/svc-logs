@@ -134,8 +134,10 @@ mrpack/
 │   │   └── gestor/
 │   │       ├── index.ts             gestionar/actualizarTodo/enviarTodo/resetearTodo
 │   │       ├── acciones.ts          ejecutarAcciones() — aplica la lista de Accion[]
+│   │       ├── borrados.ts          gestionarBorrados() — `framework --borrados`: resucitar y recuperar rutas
 │   │       ├── datos.ts             construirInfoPaquetes/listarNombresGCS — enum Accion, IPaqueteGestion
 │   │       ├── logs.ts              escribirLog/escribirLogPush/actualizarIndiceLogs
+│   │       ├── pagina.ts            alturaPagina() — pageSize de inquirer que quepa en la consola
 │   │       └── tabla.ts             GestorTabla — TUI interactiva (tabla/lista/diff)
 │   │                                (Render de utiles/tty.ts; LCS de utiles/diff.ts)
 │   │
@@ -197,6 +199,7 @@ mrpack/
 │   │   │                            + subirLogHtml() — sube el log HTML del último push
 │   │   ├── autoria.ts               stripAutoria()/versionAutoria()/conAutoria() — bloque de
 │   │   │                            autoría de los .ts, con LF o CRLF (pruebas en spec/paquete/)
+│   │   ├── borrados.ts              borrados.json: rutas ya borradas (envío las frena, update limpia restos)
 │   │   ├── bin.ts                   enviaBinMin()/compilarBinMin() — si el paquete envía bin/min
 │   │   │                            y su recompilación en producción (escribe bin/hash.md5)
 │   │   ├── directory.ts             PaqueteDirectory — árbol de directorios recursivo
@@ -368,6 +371,7 @@ export class I18N extends Workspace {
 export const enum PaqueteTipo { root="root", core="core", user="user", legacy="legacy" }
 export const enum EstadoArchivo { Cambiado="cambiado", Nuevo="nuevo", Eliminado="eliminado" }
 export const enum OrigenArchivo { Local="local", Remoto="remoto", Ambos="ambos" }
+export function archivosConservados(entradas:IEntradaActualizacion[]): string[]   // rutas con estado "conservado"
 export interface IArchivoCambiado { archivo:string; estado:EstadoArchivo; origen:OrigenArchivo; conflicto?:boolean; }
 export interface IPackageFW extends IPackageJson { config: {bucket:string;subible:boolean;tipo:PaqueteTipo}; }
 
@@ -392,7 +396,7 @@ export class Paquete {
     public async reset(): Promise<void>                              // descarta cambios locales
     public async checkUpdate(): Promise<string|undefined>
     public async checkCambiosLocales(): Promise<boolean>
-    public async applyUpdate(latest:string): Promise<{cambio:boolean;conflictos:boolean;entradas:{archivo:string;estado:"ok"|"error"}[]}>
+    public async applyUpdate(latest:string): Promise<{cambio:boolean;conflictos:boolean;entradas:{archivo:string;estado:"ok"|"error"|"conservado"|"resto"}[]}>
     public async getArchivosCambiados(): Promise<IArchivoCambiado[]|null>
     public async getArchivosModificadosPorUpdate(latest:string): Promise<IArchivoCambiado[]|null>
     public async getArchivosCambiadosCombinados(latest:string): Promise<IArchivoCambiado[]|null>
@@ -430,8 +434,55 @@ export class PaqueteStorage {
     public async getZIP(nombre:string): Promise<PaqueteDirectoryRootFiles>
     public async subirPaquete(version:string, status:PaqueteDirectoryRoot): Promise<void>
     public async subirLatest(version:string): Promise<void>
+    public async getBorrados(): Promise<TBorrados>             // borrados.json ({} si no hay)
+    public getBorradosConGeneracion(): Promise<IBorradosRemotos>   // + generación de GCS (0 si no hay)
+    public async subirBorrados(borrados:TBorrados, generacion): Promise<void>  // ifGenerationMatch; 412 → Error
+    public async listarVersiones(): Promise<string[]>          // de los stable-*.zip del bucket
 }
 ```
+
+### `clases/paquete/borrados.ts` — rutas que el paquete ya ha borrado
+```ts
+export interface IBorrado { hashes:string[]; version:string }
+export type TBorrados = Record<string, IBorrado>          // ruta relativa al paquete → hashes de nodo
+export const enum EHuerfano { Borrar="borrar", Avisar="avisar" }
+export function registrarBorrados(borrados, antes, despues, version): {borrados:TBorrados; cambio:boolean}
+export function resucitados(borrados, antes, despues, permitidas:Set<string>): string[]
+export function huerfano(borrados, ruta, hash): EHuerfano|undefined
+export function hayBorradosBajo(borrados, dir): boolean
+export function sinBinarios(ficheros, binarios:string[]): Record<string,string>
+export function estaPermitida(ruta, permitidas:Set<string>): boolean   // `dir/` cubre su directorio
+export function validarBorrados(valor:unknown): TBorrados               // lanza si la forma no es la esperada
+export const enum EEstadoLocal { Ausente="ausente", Publicado="publicado", Distinto="distinto" }
+export function quitarRutas(borrados, rutas:string[]): TBorrados
+export function expandirSeleccion(borrados, seleccion:string[]): string[] // `dir/` → todo lo que cuelga
+export function agruparPorDirectorio(rutas:string[]): IGrupoBorrados[]
+export function versionesAnteriores(versiones:string[], version:string): string[] // de la más nueva a la más vieja
+export function expuestasAlUpdate(rutas, estados, recuperados): string[]   // en disco con lo publicado: el update las borraría
+```
+Lógica pura: solo importa `compararVersiones` de `utiles/version.ts`, que no importa nada (por eso tiene
+pruebas en `spec/paquete/borrados.spec.ts`). `Paquete.push()`
+llama a `comprobarBorrados()`: con una ruta de la lista que vuelve como nueva y no está en
+`--resucitar` (`Paquete.setResucitar()`, desde `modulos/framework.ts`) no envía; si no, sube la lista
+nueva tras el ZIP y antes de `stable.txt`. Compara con `antiguo` clonado (`calcularHashCambiado()`
+reescanea el disco sobre `status`) y con los binarios de las dos versiones (`binariosDelZip()`). El
+update usa `borradosParaUpdate()`: sin las rutas de `--resucitar`, y sin lista si no se puede leer.
+`applyUpdate()` y `pull()` pasan la lista a `actualizarVersion(..., {borrados})`, que la deja en
+`IUpdateTracker.borrados`: `PaqueteFile.checkCambios()` borra o avisa los ficheros que no son del paquete
+en ninguna versión y `PaqueteDirectory.limpiarHuerfanos()` baja a los directorios así.
+Los restos que borra el update salen con estado `"resto"` (`archivosRestos()`); lo que borra un envío
+queda en `Paquete.borradosEnvio`, y el gestor avisa de las dos cosas (`avisarConservados()` y
+`avisarBorradosEnvio()` en `acciones.ts`).
+
+`framework --borrados` (`gestor/borrados.ts`, `gestionarBorrados()`) usa `Paquete.leerBorrados()`,
+`estadoBorrados()` (hash de nodo del fichero local frente a los de la lista), `resucitarBorrados()`
+(reescribe la lista sin esas rutas, con la precondición de la lectura) y `recuperarPublicado()` (busca la
+ruta en los ZIP de `versionesAnteriores()` a la que la borró y la escribe en local). Primero recupera
+(solo disco) y después pregunta si sacar las rutas de la lista; `subirBorrados(borrados, generacion)`
+recibe la generación de la lectura, no la saca de la caché. El alto de las listas (`pageSize`) sale de
+`alturaPagina()` (`gestor/pagina.ts`): si el prompt no cabe en la consola, el terminal hace scroll e inquirer
+no puede repintar. Esc o ← (`conEscape()`, que cancela el prompt con su `AbortSignal`) vuelve de la lista de rutas
+a la de frameworks y, en esta, sale.
 
 ### `clases/paquete/root.ts` — `PaqueteDirectoryRoot`
 ```ts
@@ -444,7 +495,7 @@ export class PaqueteDirectoryRoot extends PaqueteDirectory {
     public version: string
     public static build(nombre:string, basedir:string): PaqueteDirectoryRoot
     public clone(): PaqueteDirectoryRoot
-    public async actualizarVersion(nuevo:PaqueteDirectoryRootFiles, antiguo:PaqueteDirectoryRootFiles): Promise<{actualizado:boolean;conflicto:boolean;entradas:{archivo:string;estado:"ok"|"error"}[]}>
+    public async actualizarVersion(nuevo:PaqueteDirectoryRootFiles, antiguo:PaqueteDirectoryRootFiles): Promise<{actualizado:boolean;conflicto:boolean;entradas:{archivo:string;estado:"ok"|"error"|"conservado"|"resto"}[]}>
     public async resetearVersion(nuevo:PaqueteDirectoryRootFiles): Promise<void>
     public async crearVersion(autor:string): Promise<boolean>
     public async update(basedir:string, autor:string): Promise<boolean>
@@ -464,13 +515,26 @@ export class PaqueteDirectory extends PaqueteFile {
 }
 ```
 
+Un directorio que la versión nueva borra y no está igual que en la anterior pasa por
+`borrarConCambios()`: baja a cada hijo como si la versión nueva no lo tuviera (borra los intactos),
+anota como `"conservado"` lo que queda y borra el directorio si se ha quedado vacío. Los hijos que lista
+su `.mr-bin` se tratan como binarios (en un directorio binario lo que la versión nueva borra se borra
+siempre: es salida de compilación). Si la versión nueva quita el `.mr-bin` de un directorio que sigue,
+`_procesarExistentes()` lo trata como cualquier fichero borrado.
+
 ### `clases/paquete/file.ts` — `PaqueteFile`
 ```ts
 export {stripAutoria} from "./autoria"                     // elimina bloque de autoría de .ts (LF o CRLF)
+export interface IEntradaActualizacion { archivo: string; estado: "ok"|"error"|"conservado"|"resto"; conflictos?: IConflictoBloque[] }
 export class PaqueteFile {
     // nodo hoja con hash MD5 y métodos de actualización/reset individual
 }
 ```
+
+`"conservado"`: la versión nueva lo borra pero se queda en local por no estar como en la anterior.
+`archivosConservados()` (`paquete/index.ts`) los saca de las entradas; con alguno, `applyUpdate()` y
+`pull()` pintan `[CONFLICTO]`, el gestor avisa (`avisarConservados()` en `acciones.ts`) y no envía en
+`actualizar+enviar`, y el `.pull.md` los lista en `## Conservados`.
 
 ---
 
@@ -550,7 +614,7 @@ export class GestorTabla {
 
 ### `gestor/logs.ts`
 ```ts
-export async function escribirLog(basedir:string, info:IPaqueteGestion, entradas:{archivo:string;estado:"ok"|"error"}[], logsRaw:string[], error?:string): Promise<string>
+export async function escribirLog(basedir:string, info:IPaqueteGestion, entradas:{archivo:string;estado:"ok"|"error"|"conservado"|"resto"}[], logsRaw:string[], error?:string): Promise<string>
 export async function escribirLogPush(basedir:string, info:IPaqueteGestion, archivos:string[]): Promise<string>
 export async function actualizarIndiceLogs(logDir:string): Promise<void>
 // Escribe en tmp/log/{nombre}.pull.md y tmp/log/{nombre}.push.md

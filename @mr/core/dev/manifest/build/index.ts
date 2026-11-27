@@ -1,10 +1,10 @@
 /**
- * Editor: miguel
- * Fecha: Tue, 20 Oct 2026 11:07:24 GMT
- * Hash: 0154ff6b154ebf6d40fb2140b7cde042
- * Versión: 2026.10.20+3-miguel
- * Anterior: 2026.7.1+1-josantoniojimnez
- * Proyecto: https://github.com/alpred/tiempo-web-javascript.git
+ * Editor: Bixus
+ * Fecha: Fri, 27 Nov 2026 09:44:29 GMT
+ * Hash: f0a314a10415c02e6e68a1c323f604e7
+ * Versión: 2026.11.27+3-bixus
+ * Anterior: 2026.10.20+3-miguel
+ * Proyecto: https://github.com/alpred/meteored-web-sitemap.git
  */
 
 import {type IManifestBuildBundle, ManifestBuildBundle} from "./bundle/index";
@@ -56,6 +56,9 @@ export const BuildBundler: {
  * @property deps - Workspaces del monorepo requeridos en tiempo de build. Por defecto `[]`.
  * @property database - Nombre de la BD MySQL por entorno. Omitir si el workspace no usa BD.
  * @property bundle - Configuración del empaquetado de assets (entries, componentes, prefijos…).
+ * @property legacyDecorators - Si `true`, rspack compila los decoradores con la semántica legacy de TypeScript
+ *   (`experimentalDecorators`) en vez de la del estándar (`2023-11`). Solo afecta a `bundler: "rspack"`
+ *   (esbuild lo toma del `experimentalDecorators` del tsconfig). Por defecto `false`.
  */
 export interface IManifestBuild {
     deps?: string[];
@@ -63,6 +66,7 @@ export interface IManifestBuild {
     bundler: BuildBundler;
     database?: IManifestBuildDatabase;
     bundle?: IManifestBuildBundle;
+    legacyDecorators?: boolean;
 }
 
 /**
@@ -80,6 +84,7 @@ export class ManifestBuild implements IManifestBuild {
     public framework: BuildFW;
     public database?: ManifestBuildDatabase;
     public bundle: ManifestBuildBundle;
+    public legacyDecorators: boolean;
 
     protected constructor(build: IManifestBuild) {
         this.bundler = build.bundler;
@@ -87,6 +92,7 @@ export class ManifestBuild implements IManifestBuild {
         this.framework = build.framework;
         this.database = ManifestBuildDatabase.build(build.database);
         this.bundle = ManifestBuildBundle.build(build.bundle);
+        this.legacyDecorators = build.legacyDecorators ?? false;
     }
 
     public toJSON(): IManifestBuild {
@@ -96,6 +102,7 @@ export class ManifestBuild implements IManifestBuild {
             framework: this.framework,
             database: this.database?.toJSON(),
             bundle: this.bundle?.toJSON(),
+            legacyDecorators: this.legacyDecorators ? true : undefined,
         };
     }
 }

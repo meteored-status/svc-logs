@@ -294,6 +294,7 @@ Ejemplo:
 | `deps` | `string[]` | — | Workspaces del monorepo requeridos en tiempo de build. |
 | `database` | `IManifestBuildDatabase` | — | Nombre de BD MySQL por entorno. |
 | `bundle` | `IManifestBuildBundle` | — | Configuración del empaquetado de assets. |
+| `legacyDecorators` | `boolean` | — | Si `true`, rspack compila los decoradores con la semántica legacy de TypeScript (`experimentalDecorators`) en vez de la del estándar (`2023-11`). Solo afecta a `bundler: "rspack"`; esbuild sigue el `experimentalDecorators` del tsconfig. Por defecto `false`. |
 
 #### `BuildFW`
 

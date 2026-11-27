@@ -117,6 +117,10 @@ WS001  — syncMrDevDepsRule
 WS002  — ensureI18nCoreDevDepRule
 ```
 
+WS001 no usa `isModuleLine()`: `especificadores()` recorre cada fichero separando código, cadenas, plantillas y
+comentarios, y `paquetesMrImportados()` se queda con el paquete de las cadenas que van tras `from`, `import`,
+`import(` o `require(`. Solo declara los que existen como workspace. Pruebas en `spec/sync-mr-devdeps.spec.ts`.
+
 ---
 
 ## `rule-factory.mjs` — Factorías
