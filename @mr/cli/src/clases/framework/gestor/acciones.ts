@@ -1,17 +1,18 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 16 Nov 2026 09:46:04 GMT
- * Hash: 856f42512f1509564a5e7b658a5b6d05
- * Versión: 2026.11.16+4-bixus
- * Anterior: 2026.11.16+3-bixus
- * Proyecto: https://github.com/alpred/meteored-svc-proxy.git
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: dc1703e6029862b00cb9b2713f16d8f7
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.11.16+4-bixus
+ * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
 import {mkdir, readFileString, safeWrite, unlink} from "@mr/core-cli/fs";
 import {Colors} from "@mr/core-cli/colors";
 
 import {Log} from "../../log";
-import {Paquete, PaqueteTipo} from "../../paquete";
+import {archivosConservados, archivosRestos, Paquete, PaqueteTipo} from "../../paquete";
+import type {IEntradaActualizacion} from "../../paquete/file";
 import {aplicarPatches} from "../../patches";
 import {FrameworkUpdates} from "../../workspace/service";
 import {add, checkMrlang, getAutor, getClienteHash, leerDepsMrFramework, limpiarDevDepsConsumidores, recompilarCliente} from "../cliente";
@@ -27,6 +28,62 @@ import {GestorTabla} from "./tabla";
  */
 interface IEjecutarAccionesConfig {
     reiniciar?: boolean;
+}
+
+/**
+ * Opciones de {@link avisarConservados}.
+ *
+ * @property enviando - Si `true`, el paquete iba a enviarse después del update y no se ha enviado.
+ */
+interface IAvisarConservadosConfig {
+    enviando?: boolean;
+}
+
+/**
+ * Añade a `avisos` lo que ha dejado un update en relación con lo que el paquete ya no trae: los ficheros
+ * que se han quedado en local (`"conservado"`; sin este aviso pasaban desapercibidos y el siguiente envío
+ * los volvía a subir) y los restos que ha borrado (`"resto"`; por si alguno se había recuperado a propósito).
+ *
+ * @param avisos   - Lista de avisos que se muestra al final.
+ * @param info     - Paquete actualizado.
+ * @param entradas - Entradas de su actualización.
+ * @param logPath  - Log de la actualización, si se ha escrito.
+ */
+function avisarConservados(avisos: string[], info: IPaqueteGestion, entradas: IEntradaActualizacion[], logPath: string|undefined, {enviando = false}: IAvisarConservadosConfig = {}): void {
+    const log = logPath !== undefined ? ` — ver ${logPath}` : "";
+    const conservados = archivosConservados(entradas);
+    if (conservados.length > 0) {
+        const n = conservados.length;
+        const lista = conservados.slice(0, 5).join(", ") + (n > 5 ? `… (${n - 5} más)` : "");
+        const envio = enviando ? " — no se ha enviado: los volvería a subir" : " — el siguiente envío los volvería a subir";
+        avisos.push(`⚠  ${info.npmName}: ${n} fichero${n === 1 ? "" : "s"} que el paquete ya no trae sigue${n === 1 ? "" : "n"} en local porque no estaba${n === 1 ? "" : "n"} como se publicó (${lista}); bórralos o resetea${envio}${log}`);
+    }
+    // Los directorios (acabados en `/`) son los que se han quedado vacíos al borrar sus restos: no cuentan como uno más.
+    const restos = archivosRestos(entradas);
+    const ficheros = restos.filter(r => !r.endsWith("/"));
+    const directorios = restos.filter(r => r.endsWith("/"));
+    if (restos.length > 0) {
+        const r = ficheros.length;
+        const d = directorios.length;
+        const vacios = d > 0 ? ` (y ${d === 1 ? "el directorio" : `${d} directorios`} que ha${d === 1 ? "" : "n"} quedado vacío${d === 1 ? "" : "s"}: ${directorios.slice(0, 3).join(", ")}${d > 3 ? `… (${d - 3} más)` : ""})` : "";
+        avisos.push(`⚠  ${info.npmName}: ${r} resto${r === 1 ? "" : "s"} borrado${r === 1 ? "" : "s"} (rutas que el paquete ya había borrado, con el mismo contenido): ${ficheros.slice(0, 5).join(", ")}${r > 5 ? `… (${r - 5} más)` : ""}${vacios}. Si alguno se había recuperado a propósito, recupéralo de git y envíalo con -s --resucitar${log}`);
+    }
+}
+
+/**
+ * Añade a `avisos` lo que acaba de borrar un envío: queda vetado para los siguientes (ver `borrados.ts`),
+ * así que un borrado accidental (un envío desde un árbol desfasado) tiene que verse en el momento.
+ *
+ * @param avisos - Lista de avisos que se muestra al final.
+ * @param info   - Paquete enviado.
+ */
+function avisarBorradosEnvio(avisos: string[], info: IPaqueteGestion): void {
+    const borrados = info.paquete.borradosEnvio;
+    if (borrados.length === 0) {
+        return;
+    }
+    const n = borrados.length;
+    avisos.push(`ℹ  ${info.npmName}: este envío borra ${n} fichero${n === 1 ? "" : "s"}, que quedan vetados para los siguientes envíos: ${borrados.slice(0, 8).join(", ")}${n > 8 ? `… (${n - 8} más)` : ""}. Si alguno no debía borrarse, recupéralo y envíalo con --resucitar`);
 }
 
 /**
@@ -111,6 +168,7 @@ export async function ejecutarAcciones(basedir: string, infos: IPaqueteGestion[]
                     if (info.paquete.error !== undefined) {
                         avisos.push(`⚠  ${info.npmName}: error durante la actualización — ver ${logPath}`);
                     }
+                    avisarConservados(avisos, info, entradas, logPath);
                 }
             }),
         ...aActualizar
@@ -129,6 +187,7 @@ export async function ejecutarAcciones(basedir: string, infos: IPaqueteGestion[]
                     } else if (info.paquete.error !== undefined) {
                         avisos.push(`⚠  ${info.npmName}: error durante la actualización — ver ${logPath}`);
                     }
+                    avisarConservados(avisos, info, entradas, logPath);
                 } else if (conflictos) {
                     aConflictoUpdate.push(info);
                 }
@@ -245,6 +304,7 @@ export async function ejecutarAcciones(basedir: string, infos: IPaqueteGestion[]
                 avisos.push(`⚠  ${info.npmName}: ${info.paquete.error} — no se ha enviado`);
                 return;
             }
+            avisarBorradosEnvio(avisos, info);
             cambio = true;
             await info.paquete.subirLogHtml().catch((err) => { Log.error({type: Log.label_base, label: "framework"}, "Error subiendo log HTML", err); });
             if (info.paquete.logs.length > 0) {
@@ -268,20 +328,26 @@ export async function ejecutarAcciones(basedir: string, infos: IPaqueteGestion[]
                 logPath = await escribirLog(basedir, info, entradas, info.paquete.logs, info.paquete.error);
             }
 
+            // Enviar ahora subiría como nuevos los ficheros que la versión nueva acaba de borrar. El aviso sale
+            // también con conflictos: resolverlos a mano y enviar después los subiría igual.
             if (info.paquete.error !== undefined) {
                 avisos.push(`⚠  ${info.npmName}: error durante la actualización — no se ha enviado — ver ${logPath}`);
-            } else if (!conflictos) {
+                return;
+            }
+            avisarConservados(avisos, info, entradas, logPath, {enviando: true});
+            if (!conflictos && archivosConservados(entradas).length === 0) {
                 await info.paquete.push(autor);
                 if (info.paquete.error !== undefined) {
                     avisos.push(`⚠  ${info.npmName}: ${info.paquete.error} — no se ha enviado`);
                     return;
                 }
+                avisarBorradosEnvio(avisos, info);
                 cambio = true;
                 await info.paquete.subirLogHtml().catch((err) => { Log.error({type: Log.label_base, label: "framework"}, "Error subiendo log HTML", err); });
                 if (info.paquete.logs.length > 0) {
                     await escribirLogPush(basedir, info, info.paquete.logs);
                 }
-            } else {
+            } else if (conflictos) {
                 aConflictoEnviarConUpdate.push(info);
                 if (logPath !== undefined) {
                     avisos.push(`⚠  ${info.npmName}: merge con conflictos — ver ${logPath}`);

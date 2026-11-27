@@ -2,6 +2,16 @@
 
 ---
 
+## 2026.11.26 12:13 — [Jose]
+
+### Fixed
+
+- **`WSPool.stream()` ya no retiene memoria en cada frame esperado (≈260 B por espera mientras viva la conexión).** Cada espera era `Promise.race([waiter, conexion.abort.promise, requestTimeoutDeferred.promise])`, y `abort` solo se rechaza al cerrarse la conexión (420–540 s contra un servidor de `@mr/core-network`, que recicla sus conexiones; no se conoce ningún servidor que no lo haga, así que la retención era un diente de sierra que vuelve a la base en cada reciclado, ~14 MB por pool a 100 peticiones/s): cada frame dejaba una reacción viva en ella y en lo que retiene. Medido sobre una conexión viva contra un servidor local: 265 B por petición de 1 frame y 257 B por frame con 5 frames (20.000 peticiones, heap tras `gc()`); tras el arreglo, 7 B por petición. Ahora `ISocketConnection.abort` (un `Deferred`) se sustituye por `cortes: Cortes` (`client/websocket/cortes.ts`): cada espera registra su corte en la conexión y en la petición y lo retira al acabar, también de la fuente que no cortó. Mismo comportamiento observable: el primer corte fija la causa y quien espera después falla en el acto (como una promesa ya rechazada), el timeout global sigue siendo error definitivo (`timeoutFired`, sin reconectar) y ante una caída se comporta exactamente igual que antes (medido en 30 escenarios de corte, con y sin `reconnect`). Ojo, comportamiento de siempre que **no** cambia: solo se reconecta y reenvía tras un cierre `1000`, un timeout de `Alive` o un `Shutdown`; ante un corte con cualquier otro código (1001, 1005, 1006…) `liberar()` hace `ws.close(eol)`, undici lanza `InvalidAccessError` y eso es lo que recibe el consumidor (que cae a su fallback HTTP). Arreglarlo activaría la reconexión con reenvío en todos los cortes y queda para una tarea aparte. La espera del backoff de reconexión (`Promise.race` contra el timeout de la petición) se pasa también a `Cortes.esperar()`: retenía una reacción por intento, acotada por la vida de la petición. Pruebas en `spec/websocket-retencion.spec.ts` (heap tras 10.000 peticiones: +12,8 MB con el código anterior, ~0 ahora; esperas registradas y retiradas; caída de la conexión; timeout global; `Cortes`).
+
+### Changed
+
+- El script `test` pasa `--expose-gc` (la prueba de retención usa `globalThis.gc`, con respaldo si falta).
+
 ## 2026.11.18 13:51 — [Jose]
 
 ### Added

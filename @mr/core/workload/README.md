@@ -378,6 +378,18 @@ receptor que recibía los latidos se apagaba a la vez. El `parado` es el único 
   4. Sin respuesta, caída, circuito abierto o `reintentar`: **un único reintento** (intento 2) por un **pool nuevo** de un solo uso (`WSPool.get` con `reconnect: false`, otra clave del
      singleton y por tanto otra conexión **por el mismo Service**, que cae en otra réplica solo si hay otra viva que acepte (si solo queda una, es la misma); `adaptarPool` en `pool.ts`, fábrica `abrirNuevo` en `crear.ts`), destruido tras el intento. Su tope es **todo lo que queda del presupuesto menos `MARGEN_RESERVA_MS` (100 ms, para el `head` de reserva si contesta `ok:false`)**, no 300 ms: una conexión nueva paga DNS + TCP + TLS + upgrade (~300-600 ms tras Cloudflare) y varios intentos cortos abandonarían el handshake a medias cada vez.
   5. Presupuesto total de **900 ms desde `despedir()`**, por debajo del 1 s de `antesDeSalir`, `despedirAcotado` y Next. `destroy()` siempre. Nunca rechaza.
+     **Excepción: una carga finita que acaba por su cuenta (sin señal).** No hay `antesDeSalir` de 1 s que respetar, así que el envío gasta **todo lo que quede de
+     `presupuestoDespedidaFinitaMs` (3 s) desde el inicio de la despedida** —nunca menos de los 900 ms que `esperarContexto()` le reserva— y el intento 1 es de
+     `intentoDespedidaFinitaMs(presupuesto)`: 1500 ms (`INTENTO_DESPEDIDA_FINITA_MS`) con el presupuesto entero, acortado para dejar ~1,4 s al reintento
+     (`REINTENTO_DESPEDIDA_FINITA_MS` 1500 menos los 100 de reserva) mientras el presupuesto lo permite, con suelo de 300 (con un presupuesto P < 1800 ms el intento 1 baja a 300 y el reintento a P − 400). Motivo (medido en 8 días: 512 avisos de despedida sin confirmar y 34 ejecuciones
+     `sin-despedida`, casi todas de crons de <1,5 s en Oregón y Brasil contra Madrid tras Cloudflare): el intento 1 abre su propia conexión (`WSPool.getConnection()` es `available.pop() ?? await addConnection()`: no espera ni aprovecha el handshake de reposición que el pool tenga en vuelo, abre otro en paralelo);
+     ese handshake (~200–280 ms) más la ida y vuelta a Madrid no cabían en 300 ms, la petición ya había salido por una conexión abierta y se abandonaba justo antes de la respuesta, y el reintento pagaba otro handshake completo
+     (las confirmaciones en el intento 2 salían en p50 731 ms, al borde de los 900; en un cron más corto que el handshake se abren hasta 5 conexiones: reposición, `head()` del primer ciclo, intento 1 y las dos del pool de un solo uso). Con el contexto
+     ya resuelto el reparto es 1500 + 1400; con el contexto tardío (a los 2100 ms) se queda en 300 + 500 como antes. `esperarContexto()` sigue reservando solo 900 ms: reservar más
+     acortaría la espera a los metadatos de GKE y un contexto tardío acabaría sin `parado`. Con señal y en servicios todo sigue en 900/300. Topes externos: `terminarEjecucionFinita`
+     (`finita.ts`) no pone ninguno (espera a `despedir()`, que nunca rechaza, y después para el sidecar con tope de 2 s); y `requestTimeoutMs` del pool (ver abajo).
+     **Lo que esto no cubre**: un intento que falla al instante con `WebSocket connection error` no aprovecha el presupuesto (el reintento sí lo recibe, pero si también falla no hay más intentos). En `Main`, el final normal
+     espera a `terminarEjecucionFinita` sin otro tope; el único corte externo posible es que Kubernetes mate el pod (`activeDeadlineSeconds`), que implica señal y por tanto el camino de 900/300.
   6. Logs: nada si se confirma al primer intento; `info` si se confirma (o sale por reserva) en el intento ≥ 2, con intentos y ms; `warning` si no se confirma, con el motivo de **cada** intento,
      p. ej. `intento 1: sin respuesta en 300 ms (no llegó a haber conexión); intento 2: sin respuesta en 395 ms (había conexión desde los 120 ms)`. «Había conexión» es que `WSPool.get()` resolvió
      (hay un socket por el que enviar: puede ser uno ya abierto que en realidad está muerto), no que el receptor haya contestado nada; «no llegó a haber conexión» es que el handshake no se completó
@@ -394,7 +406,7 @@ receptor que recibía los latidos se apagaba a la vez. El `parado` es el único 
   si el receptor viejo se apaga y calla, 300 ms y una conexión nueva hacia uno vivo con el resto (hasta 500 ms), dentro del tope de 900 ms.
 - **Sin medir** (ver `README` de `status-external`): que el sidecar de Istio deje abrir conexiones salientes nuevas mientras drena, y el coste de una conexión nueva por Cloudflare.
   Si la medida falla, la contingencia es abrir el pool de reserva al pasar a `drenando`.
-- `requestTimeoutMs` de los pools del heartbeat es 1000 (solo la despedida usa `get()`): los temporizadores de `WSPool` no llevan `unref`.
+- `requestTimeoutMs` de los pools del heartbeat es `REQUEST_TIMEOUT_MS` (`despedida.ts`) = `PRESUPUESTO_DESPEDIDA_FINITA_MS`, 3000 (solo la despedida usa `get()`): los temporizadores de `WSPool` no llevan `unref`, pero todos los caminos acaban en `process.exit` y los servicios tienen su propio tope de 900 ms. Cuenta desde que el pool tiene conexión hasta la respuesta y **no puede quedar por debajo del reintento más largo de una carga finita sin señal** (hasta `restante() − 100` ≈ 2900 ms si el intento 1 falla rápido): con 1000 (el valor anterior) o 1500 cortaría la petición antes que la despedida. `spec/emisor-finita.spec.ts` lo comprueba.
 
 ### Variables de entorno (lo que tiene que poner cada proyecto en su yml)
 
@@ -450,7 +462,7 @@ el upgrade; si ya trae una ruta distinta de `/`, se respeta tal cual.
   no da el código del handshake rechazado, y ambos llegan como un fallo de conexión que abre el circuit breaker), así que el
   texto nombra las dos causas probables. Un token mal formado en producción sí se detecta antes, sin emitir (ver variables). No se acumulan heartbeats viejos. `seq` crece en cada heartbeat construido, así que un hueco en
   el receptor es un descarte.
-- Pool: `WSPool.get({socket, headers: {"x-mr-heartbeat": token}, minConnections: 1, heartbeatTimeoutMs: 25000})`.
+- Pool: `WSPool.get({socket, headers: {"x-mr-heartbeat": token}, minConnections: 1, heartbeatTimeoutMs: HEARTBEAT_TIMEOUT_MS})` con `HEARTBEAT_TIMEOUT_MS` = **15000** (`crear.ts`, no exportado). Los latidos van con `head()`, que no espera respuesta: una conexión muerta en silencio no da error y solo la falta de `Alive` (cada 10 s en el servidor) la delata. Se bajó de 25 s porque los huecos medidos (16–29 s, vistos con el detector de silencios, que solo ve los de más de 15 s) encajan con conexiones que mueren sin cierre; **la causa de esas muertes no está identificada**. 15 s dejan 5 s de margen sobre el `Alive` (en producción el event loop del receptor no ha pasado de 445 ms); un bloqueo de más de 5 s del event loop del cliente o del receptor puede provocar ahora una reconexión de más (barata). El `Shutdown` escalonado del servidor no lo amenaza: cada cliente sigue recibiendo `Alive` hasta justo antes de su propio `Shutdown`. Solo es del pool del heartbeat (`heartbeat/next/` no crea pool propio).
 - Método WebSocket: `METODO_HEARTBEAT` (`"heartbeat"`).
 
 ### De dónde sale cada campo

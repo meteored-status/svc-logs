@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 23 Sep 2026 08:46:26 GMT
- * Hash: a893247a630a169385a6279b40921567
- * Versión: 2026.9.23+2-bixus
- * Anterior: 2026.9.7+1-bixus
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 13b97f2c34bf9450f70c15a0634db091
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.9.23+2-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -14,6 +14,8 @@ import {FrameworkUpdates} from "../../workspace/service";
 import {ejecutarAcciones} from "./acciones";
 import {Accion, construirInfoPaquetes, type IPaqueteGestion} from "./datos";
 import {GestorTabla} from "./tabla";
+
+export {gestionarBorrados} from "./borrados";
 
 /**
  * Configuración de {@link gestionar}.

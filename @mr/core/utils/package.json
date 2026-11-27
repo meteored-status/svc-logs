@@ -1,6 +1,6 @@
 {
   "name": "@mr/core-utils",
-  "version": "2026.11.18+1-miguel",
+  "version": "2026.11.27+1-bixus",
   "description": "Utilidades varias de MR{FW}",
   "author": "José Antonio Jiménez",
   "config": {
@@ -26,6 +26,7 @@
     "./navegador/storages/cookies/services/*": "./src/navegador/storages/cookies/services/*.ts",
     "./unidades": "./src/unidades/magnitudes/index.ts",
     "./unidades/portal": "./src/unidades/portal/index.ts",
+    "./unidades/portal/lasts": "./src/unidades/portal/lasts.ts",
     "./unidades/*": "./src/unidades/magnitudes/*.ts"
   },
   "dependencies": {
@@ -33,6 +34,6 @@
   },
   "devDependencies": {
     "@mr/core-dev": "workspace:*",
-    "@types/node": "^26.6.6"
+    "@types/node": "^26.6.11"
   }
 }

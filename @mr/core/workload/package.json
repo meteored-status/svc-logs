@@ -1,10 +1,10 @@
 {
   "name": "@mr/core-workload",
-  "version": "2026.11.20+1-bixus",
+  "version": "2026.11.27+1-bixus",
   "description": "Utilidades relacionadas con las cargas de trabajo",
   "author": "José Antonio Jiménez",
   "scripts": {
-    "test": "rm -rf tmp/spec && yarn tsc -p tsconfig.spec.json && yarn node --test \"tmp/spec/**/*.spec.js\""
+    "test": "rm -rf tmp/spec && yarn tsc -p tsconfig.spec.json && yarn node --expose-gc --test \"tmp/spec/**/*.spec.js\""
   },
   "config": {
     "subible": true,
@@ -19,7 +19,7 @@
     "@mr/core-log": "workspace:*",
     "@mr/core-network": "workspace:*",
     "@mr/core-utils": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "services-comun": "workspace:*",
     "typescript": "^6.0.3"
   }

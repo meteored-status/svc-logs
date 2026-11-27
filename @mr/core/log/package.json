@@ -1,6 +1,6 @@
 {
   "name": "@mr/core-log",
-  "version": "2026.11.4+1-bixus",
+  "version": "2026.11.27+1-bixus",
   "description": "Logging de los servicios de MR{FW}",
   "author": "José Antonio Jiménez",
   "scripts": {
@@ -25,7 +25,7 @@
   "devDependencies": {
     "@mr/core-dev": "workspace:*",
     "@mr/core-network": "workspace:*",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "typescript": "^6.0.3"
   }
 }

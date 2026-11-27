@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Fri, 20 Nov 2026 08:56:10 GMT
- * Hash: 2e67dae536a1797e010aecec6ef472ae
- * Versión: 2026.11.20+1-bixus
- * Anterior: 2026.11.18+1-bixus
+ * Fecha: Fri, 27 Nov 2026 06:53:27 GMT
+ * Hash: e2cb8e1bb7fbc18c653f47403b76e9bb
+ * Versión: 2026.11.27+1-bixus
+ * Anterior: 2026.11.20+1-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -15,6 +15,7 @@ import {servicioDePod} from "@mr/core-log/pod";
 import {WSPool} from "@mr/core-network/client/websocket";
 
 import type {IPodInfo} from "../config/pod";
+import {REQUEST_TIMEOUT_MS} from "./despedida";
 import {CABECERA_HEARTBEAT} from "./interface";
 import {Heartbeat} from "./emisor";
 import {InformanteWorker} from "./informante";
@@ -30,17 +31,17 @@ import {leerMetadatos} from "./metadatos";
 import {registrarHeartbeat, type IInstanciaHeartbeat} from "./registro";
 
 /**
- * Tiempo máximo de cada petición `get()` del pool del heartbeat. Solo la despedida usa `get()`, con su propio tope (300 ms el
- * intento 1, el resto del presupuesto el reintento): el temporizador de `WSPool` no tiene `unref`, y con el valor por defecto (30 s)
- * cada petición abandonada dejaría un temporizador pendiente medio minuto.
+ * Tiempo sin recibir nada del receptor tras el cual el pool del heartbeat da la conexión por muerta y reconecta. Los latidos van con
+ * `head()`, que no espera respuesta: si la conexión muere en silencio el emisor sigue «enviando» sin error hasta que el pool la
+ * descarta, y solo la falta de `Alive` (el servidor lo manda cada 10 s, `INTERVAL_ALIVE_MS` de `@mr/core-network`) la delata.
  *
- * Ojo: esto **no acota la vida del proceso** con un `@mr/core-network` anterior: tras `destroy()` podían seguir vivos un socket con
- * un `addConnection` pendiente y el bucle de reconexión de `stream()`. En producción no importa porque todos los caminos de la
- * despedida acaban en un `process.exit` explícito. El arreglo de raíz está ya en `@mr/core-network` (`destroy()` cierra el
- * handshake que termina después, no abre más conexiones y `stream()` mira `destroyed`); este comentario sigue valiendo para quien
- * tenga un core-network sin esa versión.
+ * Se bajó de 25 s a 15 s porque los huecos medidos en los latidos (16-29 s, vistos con el detector de silencios, que solo ve los de más
+ * de 15 s) encajan con conexiones que mueren sin cierre y solo se detectan por esa falta de `Alive`. **La causa de esas muertes no está
+ * identificada**; esto acorta el hueco, no lo explica. 15 s dejan 5 s de margen sobre el `Alive` de 10 s (en producción el event loop
+ * del receptor no ha pasado de 445 ms). Contrapartida: un bloqueo de más de 5 s del event loop del propio cliente o del receptor puede
+ * provocar ahora una reconexión de más (barata). Solo para el pool del heartbeat; no se exporta porque nadie más lo usa.
  */
-const REQUEST_TIMEOUT_MS = 1000;
+const HEARTBEAT_TIMEOUT_MS = 15000;
 
 /**
  * Cómo corre el proceso.
@@ -137,9 +138,9 @@ export function iniciarHeartbeat({pod, unix, modo, timeoutSondaMs}: IConfigInici
     const medidor = new MedidorMetricas();
     const emisor = new Heartbeat({
         contexto,
-        pool: adaptarPool(WSPool.get({socket, headers: {[CABECERA_HEARTBEAT]: token}, minConnections: 1, heartbeatTimeoutMs: 25000, requestTimeoutMs: REQUEST_TIMEOUT_MS})),
+        pool: adaptarPool(WSPool.get({socket, headers: {[CABECERA_HEARTBEAT]: token}, minConnections: 1, heartbeatTimeoutMs: HEARTBEAT_TIMEOUT_MS, requestTimeoutMs: REQUEST_TIMEOUT_MS})),
         // Sin `-reconnect` en la clave del singleton: es otro pool, con su propia conexión, que no reconecta por su cuenta.
-        abrirNuevo: () => adaptarPool(WSPool.get({socket, headers: {[CABECERA_HEARTBEAT]: token}, minConnections: 1, heartbeatTimeoutMs: 25000, requestTimeoutMs: REQUEST_TIMEOUT_MS, reconnect: false})),
+        abrirNuevo: () => adaptarPool(WSPool.get({socket, headers: {[CABECERA_HEARTBEAT]: token}, minConnections: 1, heartbeatTimeoutMs: HEARTBEAT_TIMEOUT_MS, requestTimeoutMs: REQUEST_TIMEOUT_MS, reconnect: false})),
         sonda,
         finita,
         fuente: workers !== null ? () => workers.agregar(Date.now()) : undefined,

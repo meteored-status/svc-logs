@@ -2,6 +2,28 @@
 
 ---
 
+## 2026.11.26 17:43 — [Jose]
+
+### Fixed
+- **Las despedidas de CronJobs cortos se confirman mejor (512 avisos «la despedida (parado) no se ha confirmado» y 34 ejecuciones `sin-despedida` en 8 días, casi todas de crons de <1,5 s en Oregón y Brasil contra Madrid tras Cloudflare).** El intento 1 abre su propia conexión (`WSPool.getConnection()` es `available.pop() ?? await addConnection()`: no espera ni aprovecha el handshake de reposición del pool, abre otro en paralelo); ese handshake (~200–280 ms) más la ida y vuelta a Madrid no cabían en 300 ms, así que la petición ya había salido por una conexión abierta y se abandonaba justo antes de la respuesta, y el reintento pagaba otro handshake completo (en un cron más corto que el handshake se abren hasta 5 conexiones). Ahora, **solo en una carga finita sin señal** (`esperaContexto`), `ejecutarDespedida()` da al envío todo lo que quede de `presupuestoDespedidaFinitaMs` (3 s) desde el inicio de la despedida (nunca menos de `presupuestoDespedidaMs`) y pasa a `despedirConfirmado` un `intentoMs` de `intentoDespedidaFinitaMs(presupuesto)`: 1500 ms (`INTENTO_DESPEDIDA_FINITA_MS`) con el presupuesto entero, acortado para dejar ~1,4 s al reintento (`REINTENTO_DESPEDIDA_FINITA_MS`) mientras se pueda, con suelo de 300 (con P < 1800 ms: 300 y P − 400). Con contexto tardío (a los 2100 ms) queda 300 + 500 como antes; el total (espera al contexto + envío) no pasa de 3 s. `esperarContexto()` sigue reservando 900 ms. Con señal y en servicios, igual que antes (900/300). `despedirConfirmado` no cambia de estructura.
+- **Lo que este cambio no cubre:** un intento que falla al instante con `WebSocket connection error` no aprovecha el presupuesto. En la última semana, 12 de las 41 ejecuciones `sin-despedida` de producción fueron así; otras 15 fueron «no llegó a haber conexión», 2 «sin respuesta» con conexión y 12 (de ED/FCE) no dejaron ningún aviso en el pod. Esos casos siguen abiertos.
+- `REQUEST_TIMEOUT_MS` del pool del heartbeat pasa de 1000 a `PRESUPUESTO_DESPEDIDA_FINITA_MS` (3000; ahora vive en `despedida.ts`): el `WSPool` cortaba la petición a los 1000 ms desde la conexión, antes que un intento de 1500 ms, y un reintento tras un fallo rápido puede llegar a ~2900 ms. No cuesta nada: los servicios tienen su propio tope de 900 ms y todos los caminos acaban en `process.exit`. Invariante comprobado en `spec/emisor-finita.spec.ts`.
+
+### Changed
+- **Pool del heartbeat: `heartbeatTimeoutMs` de 25 s a 15 s** (`HEARTBEAT_TIMEOUT_MS`, constante con JSDoc en `crear.ts`, no exportada, usada en los dos `WSPool.get`). Los latidos van con `head()` y no notan una conexión muerta en silencio hasta que el pool la descarta. Los huecos medidos (16–29 s, con el detector de silencios, que solo ve los de más de 15 s) encajan con conexiones que mueren sin cierre y solo se detectan por falta de `Alive`; **la causa de esas muertes no está identificada**, esto acorta el hueco pero no lo explica. 15 s dejan 5 s de margen sobre el `Alive` de 10 s (el event loop del receptor no ha pasado de 445 ms en producción); un bloqueo de más de 5 s del event loop del cliente o del receptor puede provocar ahora una reconexión de más (barata). El `Shutdown` escalonado del servidor no deja a ningún cliente sin `Alive` antes de su `Shutdown` (su liveness se detiene justo antes de él). `heartbeat/next/` no crea pool propio. No se toca `@mr/core-network`.
+- Pruebas: `spec/despedida.spec.ts` (reparto del intento y pool lento 600 ms), `spec/despedida-ws.spec.ts` (servidor WebSocket real que responde a los 600 ms: antes `sin-confirmar`, ahora `confirmado` en el intento 1) y `spec/emisor-finita.spec.ts` (finita sin señal 2100/1500, con señal y servicio 300, contexto tardío con reintento 300 + 500, reintento 1500 + 1400, fallo rápido del intento 1 con reintento de 2900, e invariante de `REQUEST_TIMEOUT_MS`; todo sin pasar de 3000).
+
+## 2026.11.26 12:13 — [Jose]
+
+### Changed
+- **Emisor del heartbeat: `interrupcion` (un `Deferred<null>`) se elimina; la interrupción es solo `interrumpido` y el `Set` de cortes.** Su único uso era la espera única de `ejecutarDespedida()`, ahora `Promise.race([this.contexto, Promise.resolve(null)])`: da el contexto si ya está resuelto y `null` si no, porque la carrera prefiere al primero asentado y `contexto` va primero (mismos ticks que antes; comentado en el código). Escenarios de `emisor.spec.ts` y `emisor-finita.spec.ts` sin cambios.
+- El script `test` pasa `--expose-gc`; `spec/emisor-retencion.spec.ts` usa `globalThis.gc`, con el `v8.setFlagsFromString` + `vm` como respaldo para lanzarla suelta.
+
+## 2026.11.26 10:55 — [Jose]
+
+### Fixed
+- **El emisor del heartbeat ya no retiene memoria en cada ciclo (≈44 MB/día por proceso con `HEARTBEAT=true`, OOMKilled en ED con 256Mi).** `ciclo()` y `leer()` hacían cada segundo `Promise.race([…, this.interrupcion.promise])`, y `interrupcion` solo se resuelve en la despedida: cada carrera dejaba una reacción registrada en ella (y lo que retiene) hasta entonces. Medido: 86.400 ciclos = +44,3 MB de heap tras `gc()`. Ahora `ciclo()` usa `contextoResuelto` sin carrera una vez resuelto el contexto, y la espera de lo demás pasa por `carrera()`, que guarda su corte en un `Set` y lo retira cuando la promesa se asienta; `despedir()` interrumpe y vacía el `Set`. `interrupcion` se mantiene solo para la espera única de `ejecutarDespedida()`. Mismo comportamiento observable. Pruebas en `spec/emisor-retencion.spec.ts` (heap tras 30.000 ciclos, conjunto de esperas vacío, lectura en curso al despedir, rechazo), vistas fallar con el código anterior (+22 MB).
+
 ## 2026.11.20 09:40 — [Jose]
 
 ### Fixed

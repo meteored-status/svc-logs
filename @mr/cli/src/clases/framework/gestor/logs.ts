@@ -1,9 +1,9 @@
 /**
  * Editor: Bixus
- * Fecha: Wed, 23 Sep 2026 08:46:26 GMT
- * Hash: cbe22fc4d978544bf1030646e8cfc1d8
- * Versión: 2026.9.23+2-bixus
- * Anterior: 2026.9.7+1-bixus
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 789eee821c69acc1071313e13dde0844
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.9.23+2-bixus
  * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
@@ -26,6 +26,14 @@ const PREFIJO_BINARIO = "bin/min";
 function anclaConflicto(archivo: string): string {
     return `conflicto-${archivo.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "")}`;
 }
+
+/** Texto de la columna «Estado» del log para cada estado de una entrada sin conflicto. */
+const ETIQUETA_ESTADO: Record<IEntradaActualizacion["estado"], string> = {
+    ok: "OK",
+    error: "Error",
+    conservado: "Conservado",
+    resto: "Resto borrado",
+};
 
 /**
  * Escribe el log de una actualización en `{basedir}/tmp/log/{nombre}.pull.md`.
@@ -69,10 +77,40 @@ export async function escribirLog(basedir: string, info: IPaqueteGestion, entrad
         const archivo = entrada.archivo.replace(/\|/g, "\\|");
         const estado = entrada.conflictos !== undefined && entrada.conflictos.length > 0
             ? `[Conflicto](#${anclaConflicto(entrada.archivo)})`
-            : (entrada.estado === "ok" ? "OK" : "Error");
+            : ETIQUETA_ESTADO[entrada.estado];
         const absPath = path.resolve(info.localDir, entrada.archivo);
         const relPath = path.relative(logDir, absPath).replace(/\\/g, "/");
         lineas.push(`| ${estado} | [\`${archivo}\`](${relPath}) |`);
+    }
+
+    const conservados = entradasFiltradas.filter(e => e.estado === "conservado");
+    if (conservados.length > 0) {
+        lineas.push("");
+        lineas.push("## Conservados");
+        lineas.push("");
+        lineas.push("El paquete ya no los trae, pero siguen en local porque no estaban como se publicaron: tienen");
+        lineas.push("cambios locales, o no eran del paquete y estaban dentro de un directorio que se borra. A partir de ahora ya no");
+        lineas.push("constan como del paquete, así que ningún update los borrará y **el siguiente envío los volvería a subir**.");
+        lineas.push("Bórralos a mano o resetea el paquete antes de enviar.");
+        lineas.push("");
+        for (const entrada of conservados) {
+            lineas.push(`- \`${entrada.archivo}\``);
+        }
+    }
+
+    const restos = entradasFiltradas.filter(e => e.estado === "resto");
+    if (restos.length > 0) {
+        lineas.push("");
+        lineas.push("## Restos borrados");
+        lineas.push("");
+        lineas.push("No eran del paquete en ninguna de las dos versiones, pero el paquete ya los había borrado y estaban con el mismo");
+        lineas.push("contenido que se publicó (`borrados.json`): restos de un merge de git con una versión anterior del framework, o");
+        lineas.push("ficheros que git ignora. Si alguno se había recuperado a propósito, recupéralo de git y envíalo con");
+        lineas.push("`yarn mrpack framework -s --resucitar=<paquete>:<ruta>`.");
+        lineas.push("");
+        for (const entrada of restos) {
+            lineas.push(`- \`${entrada.archivo}\`${entrada.archivo.endsWith("/") ? " (directorio que ha quedado vacío)" : ""}`);
+        }
     }
 
     if (error) {

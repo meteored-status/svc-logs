@@ -1,22 +1,24 @@
 /**
  * Editor: Bixus
- * Fecha: Mon, 16 Nov 2026 09:46:04 GMT
- * Hash: d57ab2e190ec08d767abd011262491ba
- * Versión: 2026.11.16+4-bixus
- * Anterior: 2026.11.16+3-bixus
- * Proyecto: https://github.com/alpred/meteored-svc-proxy.git
+ * Fecha: Tue, 24 Nov 2026 15:40:16 GMT
+ * Hash: 9a33c5c11ba45b6e20c3cce2c38c5730
+ * Versión: 2026.11.24+1-bixus
+ * Anterior: 2026.11.16+4-bixus
+ * Proyecto: https://github.com/meteored-status/svc-status.git
  */
 
 import {confirm} from "@inquirer/prompts";
+import path from "node:path";
 
-import {isDir, isFile, readDir, readFileString, readJSON, safeWrite} from "@mr/core-cli/fs";
+import {isDir, isFile, mkdir, readDir, readFileString, readJSON, safeWrite} from "@mr/core-cli/fs";
 import {Colors} from "@mr/core-cli/colors";
 
 import {compararVersiones, maquetarVersion} from "../../utiles/version";
 import type {IPackageJson} from "../packagejson";
+import {EEstadoLocal, EHuerfano, estaPermitida, huerfano, quitarRutas, registrarBorrados, resucitados, sinBinarios, type TBorrados, versionesAnteriores} from "./borrados";
 import {PaqueteDirectoryRoot, type PaqueteDirectoryRootFiles} from "./root";
-import {PaqueteStorage} from "./storage";
-import {type IEntradaActualizacion, stripAutoria} from "./file";
+import {type IBorradosRemotos, PaqueteStorage} from "./storage";
+import {type IEntradaActualizacion, PaqueteFile, stripAutoria} from "./file";
 import {compilarBinMin, enviaBinMin} from "./bin";
 import {capturarDatosPush, type IPushLogData, subirLogHtmlPush} from "./push-log";
 import {combinarArchivosCambiados, EstadoArchivo, type IArchivoCambiado, OrigenArchivo} from "./archivos-cambiados";
@@ -83,6 +85,61 @@ interface ISnapshotPrevio {
 }
 
 /**
+ * Directorios binarios de una versión publicada, leídos de los `.mr-bin` de su ZIP.
+ *
+ * @param version - Versión publicada.
+ * @returns Sus rutas, relativas al paquete.
+ */
+async function binariosDelZip(version: PaqueteDirectoryRootFiles): Promise<string[]> {
+    const salida: string[] = [];
+    for (const [ruta, fichero] of Object.entries(version.files)) {
+        if (ruta !== ".mr-bin" && !ruta.endsWith("/.mr-bin")) {
+            continue;
+        }
+        const dir = ruta.slice(0, -".mr-bin".length);
+        for (const linea of (await fichero.async("text")).split("\n").map(l => l.trim()).filter(l => l.length > 0)) {
+            salida.push(`${dir}${linea}`);
+        }
+    }
+    return salida;
+}
+
+/**
+ * Ficheros que el paquete ya no trae pero se han quedado en local (ver `"conservado"` en
+ * {@link IEntradaActualizacion}).
+ *
+ * @param entradas - Entradas de una actualización.
+ * @returns Sus rutas, relativas al paquete.
+ */
+export function archivosConservados(entradas: IEntradaActualizacion[]): string[] {
+    return entradas.filter(({estado}) => estado === "conservado").map(({archivo}) => archivo);
+}
+
+/**
+ * Restos que el update ha borrado porque el paquete ya los había borrado (ver `"resto"` en
+ * {@link IEntradaActualizacion}).
+ *
+ * @param entradas - Entradas de una actualización.
+ * @returns Sus rutas, relativas al paquete.
+ */
+export function archivosRestos(entradas: IEntradaActualizacion[]): string[] {
+    return entradas.filter(({estado}) => estado === "resto").map(({archivo}) => archivo);
+}
+
+/**
+ * Mensaje de consola para una actualización que ha dejado ficheros borrados en local. La línea del paquete
+ * recorta el mensaje a 30 caracteres (`consola.ts`), así que solo lleva la cuenta: la lista va en el aviso del
+ * final y en el `.pull.md`.
+ *
+ * @param conservados - Rutas de esos ficheros.
+ * @returns El mensaje.
+ */
+function mensajeConservados(conservados: string[]): string {
+    const n = conservados.length;
+    return `Actualizado; ${n} conservado${n === 1 ? "" : "s"}`;
+}
+
+/**
  * Representa un paquete mrpack del monorepo con sus operaciones de ciclo de vida:
  * descarga (`pull`), publicación (`push`), reseteo y verificación de cambios.
  * Gestiona la comparación de versiones con GCS y la consola de progreso interactiva.
@@ -90,6 +147,17 @@ interface ISnapshotPrevio {
 export class Paquete {
     /* STATIC */
     private static SIMULAR: boolean = false;
+    private static RESUCITAR: Set<string> = new Set();
+
+    /**
+     * Rutas que el envío puede subir aunque el paquete ya las haya borrado (ver `borrados.ts`), como
+     * `<paquete>:<ruta>` (p. ej. `@mr/cli:manifest/workspace/index.md`). Las da `--resucitar`.
+     *
+     * @param rutas - Rutas permitidas.
+     */
+    public static setResucitar(rutas: string[]): void {
+        Paquete.RESUCITAR = new Set(rutas);
+    }
 
     public static async build(basedir: string): Promise<Paquete> {
         const paquete = await readJSON<Partial<IPackageFW>>(`${basedir}/package.json`).catch(()=>Promise.reject(new Error(`No existe package.json en ${basedir}`)));
@@ -174,6 +242,8 @@ export class Paquete {
     public error: string | undefined;
     private _snapshot: ISnapshotPrevio | undefined;
     private _pushLogData: IPushLogData | undefined;
+    /** Rutas que ha borrado el último envío: quedan vetadas para los siguientes (ver `borrados.ts`). */
+    public borradosEnvio: string[];
 
     protected constructor(protected readonly basedir: string, protected paquete: Partial<IPackageFW>) {
         if (paquete.name === undefined) {
@@ -218,6 +288,7 @@ export class Paquete {
         this.error = undefined;
         this._snapshot = undefined;
         this._pushLogData = undefined;
+        this.borradosEnvio = [];
     }
 
     /**
@@ -328,12 +399,21 @@ export class Paquete {
             status.version = this.version;
         }
 
-        const {actualizado} = await status.actualizarVersion(nuevo, antiguo);
+        const {actualizado, entradas} = await status.actualizarVersion(nuevo, antiguo, {borrados: await this.borradosParaUpdate()});
         if (actualizado) {
             await this.reloadPaquete();
             this.version = status.version;
         }
         this._snapshot = undefined;
+        const conservados = archivosConservados(entradas);
+        if (conservados.length > 0) {
+            this.consolaUI.render({
+                estado: ConsolaEstado.CONFLICTO,
+                actual: true,
+                nueva: latest,
+                mensaje: mensajeConservados(conservados),
+            });
+        }
 
         return true;
     }
@@ -389,7 +469,9 @@ export class Paquete {
             const actual = await this.getPaqueteAntiguo();
             antiguo = actual;
             if (actual.status !== undefined) {
-                status = actual.status;
+                // Clonado: `calcularHashCambiado()` reescanea el disco sobre `status`, y `antiguo` tiene que
+                // seguir siendo la versión publicada (`comprobarBorrados()` y el log del envío comparan con ella).
+                status = actual.status.clone();
             } else {
                 status = PaqueteDirectoryRoot.build(this.nombre, this.basedir);
                 status.version = this.version;
@@ -401,6 +483,11 @@ export class Paquete {
             for (const archivo of status.getArchivosCambiados()) {
                 this.logs.push(archivo);
             }
+        }
+
+        const borrados = await this.comprobarBorrados(status, antiguo);
+        if (borrados === null) {
+            return false;
         }
 
         if (!hayCambios && latest!==undefined && !this.adelantado(latest)) {
@@ -434,6 +521,22 @@ export class Paquete {
             this.paquete.version = this.version;
             await this.savePaquete();
             await this.gcs.subirPaquete(this.version, status);
+            // Antes que `stable.txt`: si se corta aquí, la versión no llega a publicarse y el reintento vuelve a
+            // calcular los borrados; al revés, quedaría publicada sin ellos y no habría forma de recuperarlos.
+            if (borrados !== undefined) {
+                try {
+                    await this.gcs.subirBorrados(borrados.borrados, borrados.generacion);
+                } catch (err) {
+                    // Sin `stable.txt` la versión no llega a publicarse: el reintento vuelve a calcularlo todo.
+                    // El `package.json` ya se guardó con la nueva (va dentro del ZIP): vuelve a la anterior.
+                    this.version = versionAnterior;
+                    this.paquete.version = versionAnterior;
+                    await this.savePaquete();
+                    this._pushLogData = undefined;
+                    this.frenarEnvio(status, `no se ha podido guardar borrados.json: ${err instanceof Error ? err.message : String(err)}`, "No se ha podido guardar borrados.json");
+                    return false;
+                }
+            }
             await this.gcs.subirLatest(this.version);
         } else {
             this.paquete.version = this.version;
@@ -448,6 +551,189 @@ export class Paquete {
         });
 
         return true;
+    }
+
+    /**
+     * La lista de borrados del paquete tal como está en el bucket (para la gestión de borrados).
+     *
+     * @returns La lista y su generación.
+     */
+    public leerBorrados(): Promise<IBorradosRemotos> {
+        return this.gcs.getBorradosConGeneracion();
+    }
+
+    /**
+     * Cómo está en el disco local cada ruta de la lista.
+     *
+     * @param lista - Rutas borradas del paquete.
+     * @returns Ruta → estado.
+     */
+    public async estadoBorrados(lista: TBorrados): Promise<Record<string, EEstadoLocal>> {
+        const salida: Record<string, EEstadoLocal> = {};
+        for (const ruta of Object.keys(lista)) {
+            if (!await isFile(`${this.basedir}/${ruta}`)) {
+                salida[ruta] = EEstadoLocal.Ausente;
+                continue;
+            }
+            const corte = ruta.lastIndexOf("/");
+            const nodo = PaqueteFile.build(ruta.slice(corte + 1), corte < 0 ? "" : ruta.slice(0, corte));
+            const hash = await nodo.update(this.basedir, "check");
+            salida[ruta] = lista[ruta].hashes.includes(hash) ? EEstadoLocal.Publicado : EEstadoLocal.Distinto;
+        }
+        return salida;
+    }
+
+    /**
+     * Saca unas rutas de la lista de borrados en el bucket: a partir de ahí cualquier envío puede volver a
+     * subirlas y el update ya no las toca. Falla si la lista ha cambiado desde la lectura de la que se parte.
+     *
+     * @param rutas   - Rutas que salen.
+     * @param leida   - La lista tal como se leyó con {@link leerBorrados}, con su generación.
+     */
+    public async resucitarBorrados(rutas: string[], {borrados, generacion}: IBorradosRemotos): Promise<void> {
+        await this.gcs.subirBorrados(quitarRutas(borrados, rutas), generacion);
+    }
+
+    /**
+     * Escribe en local el último contenido publicado de unas rutas borradas, sacado de los ZIP de las
+     * versiones anteriores a la que las borró (prueba las 5 más recientes, por si alguna no la tenía).
+     *
+     * @param rutas - Rutas que recuperar.
+     * @param lista - Rutas borradas del paquete (para saber qué versión borró cada una).
+     * @returns Las recuperadas y las que no se han encontrado en ninguna versión anterior.
+     */
+    public async recuperarPublicado(rutas: string[], lista: TBorrados): Promise<{recuperados: string[]; sinContenido: string[]}> {
+        const versiones = await this.gcs.listarVersiones();
+        const zips = new Map<string, Promise<PaqueteDirectoryRootFiles>>();
+        const recuperados: string[] = [];
+        const sinContenido: string[] = [];
+        for (const ruta of rutas) {
+            const borrado = lista[ruta];
+            let hecho = false;
+            for (const version of borrado === undefined ? [] : versionesAnteriores(versiones, borrado.version).slice(0, 5)) {
+                if (!zips.has(version)) {
+                    zips.set(version, this.gcs.getZIP(`stable-${version}`));
+                }
+                const fichero = (await zips.get(version)!).files[ruta];
+                if (fichero !== undefined && !fichero.dir) {
+                    await mkdir(path.dirname(`${this.basedir}/${ruta}`));
+                    await safeWrite(`${this.basedir}/${ruta}`, await fichero.async("nodebuffer"), true, true);
+                    recuperados.push(ruta);
+                    hecho = true;
+                    break;
+                }
+            }
+            if (!hecho) {
+                sinContenido.push(ruta);
+            }
+        }
+        return {recuperados, sinContenido};
+    }
+
+    /**
+     * Rutas que se ha pedido resucitar para este paquete (`--resucitar=<paquete>:<ruta>`). Una que acaba en
+     * `/` cubre todo lo que cuelga de ese directorio.
+     *
+     * @returns Las rutas, relativas al paquete.
+     */
+    private permitidas(): Set<string> {
+        const prefijo = `${this.nombre}:`;
+        return new Set([...Paquete.RESUCITAR].filter(r => r.startsWith(prefijo)).map(r => r.slice(prefijo.length)));
+    }
+
+    /**
+     * La lista de borrados para un update (ver `borrados.ts`), sin las rutas que se ha pedido resucitar: si
+     * no, el update borraría el fichero recuperado antes de enviarlo. Si no se puede leer, el update sigue sin
+     * ella (los restos se quedan, como antes de existir) y queda dicho en el log.
+     *
+     * @returns La lista, o `undefined` si no se ha podido leer.
+     */
+    private async borradosParaUpdate(): Promise<TBorrados | undefined> {
+        try {
+            const lista = await this.gcs.getBorrados();
+            const permitidas = this.permitidas();
+            const salida: TBorrados = {};
+            for (const [ruta, borrado] of Object.entries(lista)) {
+                if (!estaPermitida(ruta, permitidas)) {
+                    salida[ruta] = borrado;
+                }
+            }
+            return salida;
+        } catch (err) {
+            this.logs.push(`No se ha podido leer borrados.json; el update no limpia restos: ${err instanceof Error ? err.message : String(err)}`);
+            return undefined;
+        }
+    }
+
+    /**
+     * Compara lo que se va a enviar con las rutas que el paquete ya ha borrado (ver `borrados.ts`).
+     *
+     * Si el envío trae como nueva alguna de ellas y no se ha pedido con `--resucitar`, no se envía: casi
+     * siempre es un resto de un merge de git o un fichero que git ignora, y subirlo deshace el borrado en
+     * todos los monorepos. Si no, calcula la lista que tiene que quedar tras el envío.
+     *
+     * @param status  - Árbol que se va a enviar.
+     * @param antiguo - Versión publicada de la que parte.
+     * @returns La lista nueva (con la generación de la que sale) si ha cambiado, `undefined` si no hay que
+     *          subirla, o `null` si no se puede enviar (el motivo queda en {@link error}).
+     */
+    private async comprobarBorrados(status: PaqueteDirectoryRoot, antiguo: PaqueteDirectoryRootFiles): Promise<IBorradosRemotos | undefined | null> {
+        this.borradosEnvio = [];
+        let lista: TBorrados;
+        let generacion: number | string;
+        try {
+            ({borrados: lista, generacion} = await this.gcs.getBorradosConGeneracion());
+        } catch (err) {
+            return this.frenarEnvio(status, `no se ha podido leer borrados.json (${err instanceof Error ? err.message : String(err)}); sin él no se puede saber si el envío trae ficheros ya borrados`, "No se puede leer borrados.json");
+        }
+        // Directorios binarios de las dos versiones: si el envío quita uno del `.mr-bin`, sus ficheros no
+        // tienen que entrar en la lista.
+        const binarios = [...await status.listarBinarios(this.basedir), ...await binariosDelZip(antiguo)];
+        // Sin ZIP anterior (una `version` puesta a mano, p. ej.) todo cuenta como nuevo, y así se compara.
+        const antes = sinBinarios(antiguo.status?.listarHashes() ?? {}, binarios);
+        const despues = sinBinarios(status.listarHashes(), binarios);
+        const vuelven = resucitados(lista, antes, despues, this.permitidas());
+        const borraAhora = Object.keys(antes).filter(r => despues[r] === undefined).sort();
+        if (vuelven.length > 0) {
+            const cuando = (r: string): string => `${r} (borrado en ${lista[r].version})`;
+            const restos = vuelven.filter(r => huerfano(lista, r, despues[r]) === EHuerfano.Borrar);
+            const otros = vuelven.filter(r => !restos.includes(r));
+            const partes: string[] = [];
+            if (restos.length > 0) {
+                partes.push(`Trae ${restos.length} fichero${restos.length === 1 ? "" : "s"} que el paquete ya borró, con el mismo contenido que se publicó: ${restos.map(cuando).join(", ")}.`);
+            }
+            if (otros.length > 0) {
+                partes.push(`Trae ${otros.length} fichero${otros.length === 1 ? "" : "s"} con contenido nuevo en rutas que el paquete ya borró: ${otros.map(cuando).join(", ")}.`);
+            }
+            if (borraAhora.length > 0) {
+                partes.push(`Además borra ${borraAhora.length} fichero${borraAhora.length === 1 ? "" : "s"} vigente${borraAhora.length === 1 ? "" : "s"} (${borraAhora.slice(0, 5).join(", ")}${borraAhora.length > 5 ? "…" : ""}): las dos cosas juntas suelen ser un árbol desfasado, de un merge con una versión anterior del framework.`);
+            }
+            partes.push("Si son restos de un merge o ficheros ignorados por git, bórralos. Si el borrado fue el accidente (otro envío desde un árbol desfasado), recupéralos:");
+            partes.push(`--resucitar=${this.nombre}:<ruta> (o <directorio>/ para todo lo que cuelga de él).`);
+            return this.frenarEnvio(status, partes.join(" "), "Trae ficheros que el paquete ya borró");
+        }
+        this.borradosEnvio = borraAhora;
+        const {borrados, cambio} = registrarBorrados(lista, antes, despues, status.version);
+        return cambio ? {borrados, generacion} : undefined;
+    }
+
+    /**
+     * Deja el envío sin hacer, con el motivo en {@link error} y en la consola.
+     *
+     * @param status  - Árbol que se iba a enviar.
+     * @param error   - Motivo completo.
+     * @param mensaje - Resumen para la línea de consola.
+     * @returns `null`, para devolverlo tal cual desde {@link comprobarBorrados}.
+     */
+    private frenarEnvio(status: PaqueteDirectoryRoot, error: string, mensaje: string): null {
+        this.error = error;
+        this.consolaUI.render({
+            estado: ConsolaEstado.KO,
+            actual: true,
+            nueva: status.version,
+            mensaje,
+        });
+        return null;
     }
 
     /**
@@ -801,18 +1087,25 @@ export class Paquete {
                 status.version = this.version;
             }
 
-            const {actualizado, conflicto, entradas} = await status.actualizarVersion(nuevo, antiguo);
+            const {actualizado, conflicto, entradas} = await status.actualizarVersion(nuevo, antiguo, {borrados: await this.borradosParaUpdate()});
             if (actualizado) {
                 await this.reloadPaquete();
                 this.version = status.version;
             }
             this._snapshot = undefined;
 
+            const conservados = archivosConservados(entradas);
+            let mensaje = "Actualizado correctamente";
+            if (conflicto) {
+                mensaje = "Actualizado con conflictos";
+            } else if (conservados.length > 0) {
+                mensaje = mensajeConservados(conservados);
+            }
             this.consolaUI.render({
-                estado: conflicto ? ConsolaEstado.CONFLICTO : ConsolaEstado.OK,
+                estado: conflicto || conservados.length > 0 ? ConsolaEstado.CONFLICTO : ConsolaEstado.OK,
                 actual: true,
                 nueva: latest,
-                mensaje: conflicto ? "Actualizado con conflictos" : "Actualizado correctamente",
+                mensaje,
             });
 
             return {cambio: actualizado, conflictos: conflicto, entradas};

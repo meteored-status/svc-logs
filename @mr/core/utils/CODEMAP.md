@@ -30,7 +30,8 @@ Mapa técnico del workspace `@mr/core/utils/`.
 │     │  ├─ distancia.ts      TDistancia, DistanciaUnidad, convertirDistancia
 │     │  └─ rayos.ts          TRayos (km2, mi2)
 │     └─ portal/           uso de las unidades por un portal (`@mr/core-utils/unidades/portal`)
-│        └─ index.ts          IUnidadesPortal, unidadesDefecto, UnidadesPortal<TId>
+│        ├─ index.ts          IUnidadesPortal, unidadesDefecto, UnidadesPortal<TId>
+│        └─ lasts.ts          IConfiguracion (`ids`, `maxLast`), CONFIGURACION_DEFAULT (`maxLast: 4`), LastsPortal<TId> (`@mr/core-utils/unidades/portal/lasts`)
 ├─ README.md
 ├─ CODEMAP.md
 ├─ CHANGELOG.md

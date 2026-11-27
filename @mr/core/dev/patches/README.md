@@ -164,7 +164,7 @@ No usan el cursor: son idempotentes por diseño y no modifican ficheros `.ts`.
 
 | ID | Descripción |
 |----|-------------|
-| `WS001` | Escanea todos los `.ts` de cada workspace, detecta imports `@mr/*` ausentes en `package.json` y los añade en `devDependencies` con `"workspace:*"`. |
+| `WS001` | Escanea todos los `.ts` de cada workspace, detecta imports `@mr/*` ausentes en `package.json` y los añade en `devDependencies` con `"workspace:*"`. Solo cuenta el especificador de un `import`/`export ... from`, `import(...)` o `require(...)` escrito en el código —no una cadena cualquiera con `@mr/...`, ni código dentro de una plantilla— y solo declara paquetes que existen como workspace del monorepo. |
 | `WS002` | Pone al día el workspace `i18n/`: declara `@mr/core-i18n` y, **solo si el proyecto genera con v2**, quita `services-comun` y apunta el `extends` del `tsconfig.json` a `@mr/core-i18n/tsconfig.json`. No deduce nada de los imports: WS001 no puede cubrirlo porque el árbol `i18n/.src/` es generado y las reglas de fichero lo saltan, así que hasta la primera regeneración no hay import que detectar. La versión sale del script `generate` del propio proyecto. |
 
 ---
